@@ -23,6 +23,19 @@ const {
 } = require('../lib/tourplanNxSupplierCache');
 
 const DEFAULT_PROVISIONING_TIMEOUT_MS = 5 * 60e3;
+const pendingRemovalStatuses = ['deleting', 'external_cleanup', 'failed'];
+
+const isRemovalPending = async ({ userId, integrationId, hint }) => Boolean(
+  await sqldb.IntegrationLifecycle.findOne({
+    where: {
+      userId,
+      integrationId,
+      hint,
+      status: { [Op.in]: pendingRemovalStatuses },
+    },
+    attributes: ['status'],
+  }),
+);
 const deletionLockTtlSeconds = () => {
   const configured = Number(process.env.DELETION_LOCK_TTL_SECONDS);
   if (Number.isFinite(configured) && configured > 0) return configured;
@@ -124,7 +137,7 @@ const prepareActivation = async ({
     transaction,
     lock: transaction.LOCK.UPDATE,
   });
-  if (lifecycle && ['deleting', 'external_cleanup', 'failed'].includes(lifecycle.status)) {
+  if (lifecycle && pendingRemovalStatuses.includes(lifecycle.status)) {
     throw lifecycleError(409, 'Integration removal must finish before this integration can be saved again.');
   }
   if (!lifecycle) {
@@ -766,6 +779,8 @@ module.exports = {
   deleteIntegration,
   startDeletionProtectionRenewal,
   failActivation,
+  isRemovalPending,
+  pendingRemovalStatuses,
   prepareActivation,
   touchActivation,
 };

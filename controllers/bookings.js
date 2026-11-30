@@ -9,10 +9,14 @@ const {
   endSupplierCacheWrite,
   runWithSupplierCacheWriter,
   runWithRefreshLock,
+  ttl: cacheTtl,
+  extendTtl: extendCacheTtl,
 } = require('../cache');
 const assertCanonicalProductSearchResult = require('../lib/assertProductCatalog');
 const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
 const { UserAppKey } = require('../models/index');
+const { addJob } = require('../worker/queue');
+const { isRemovalPending } = require('../services/integrationLifecycle');
 const { typeDefs: productTypeDefs, query: productQuery } = require('./graphql-schemas/product');
 const { typeDefs: availTypeDefs, query: availQuery } = require('./graphql-schemas/availability');
 const { typeDefs: bookingTypeDefs, query: bookingQuery } = require('./graphql-schemas/booking');
@@ -50,6 +54,11 @@ const productSearchLockPollMs = getPositiveIntegerEnv('PRODUCT_SEARCH_LOCK_POLL_
 const productSearchRefreshOutcomeTtlSeconds = 60;
 const emptyProductSearchCacheTtlSeconds = 60;
 const productSearchCacheTtlSeconds = 30 * 24 * 60 * 60;
+// Wait after an organic refresh attempt: short after a session failure, so a
+// consultant who signs in again can retry; long after other failures.
+const organicRefreshRetrySeconds = 6 * 60 * 60;
+const organicRefreshSessionRetrySeconds = 15 * 60;
+const organicRefreshExpiryMarginSeconds = 7 * 24 * 60 * 60;
 const oneDayProductSearchTtrSeconds = 60 * 60 * 24;
 const defaultProductSearchTtrSeconds = oneDayProductSearchTtrSeconds * 7;
 
@@ -126,7 +135,6 @@ const emitProductSearchCacheDecision = ({
   const workerOwnsFullNxCacheSave = action === 'cache_saved'
     && app.name === 'tourplannx'
     && forceRefresh === true
-    && ['manual', 'scheduled'].includes(fullSyncTrigger)
     && !isScopedSearch;
   if (legacyProductSearchCacheEvents[action] && !workerOwnsFullNxCacheSave) {
     app.events.emit(legacyProductSearchCacheEvents[action], {
@@ -169,6 +177,57 @@ const createLockRenewal = ({ app, key, value, ttl, onDecision }) => {
       await inFlightRenewal;
     },
   };
+};
+
+const hasSessionCredentials = credentials => {
+  const cookies = R.path(['cookies'], credentials);
+  return Array.isArray(cookies) && cookies.length > 0;
+};
+
+// Queues a full catalog refresh for a search that carries a live browser session.
+// The refresh runs as the same API job a manual background refresh uses, so it
+// keeps the refresh lock, versioned save and sync status. Never fails the search.
+const requestOrganicCatalogRefresh = async ({
+  app, appKey, userId, hint, token, configuration, requestId, headers, credentials,
+}) => {
+  if (R.prop('scheduledProductSyncEnabled', configuration) !== true
+    || R.path(['capabilities', 'weeklyProductCatalogSync'], app) !== true) return;
+  const retryKey = `${productSearchCacheKey({ userId, hint })}:organic-refresh`;
+  const shortenRetryWindow = () => app.cache.save({
+    key: retryKey, value: { requestedAt: Date.now() }, ttl: organicRefreshSessionRetrySeconds,
+  });
+  try {
+    if (await isRemovalPending({ userId, integrationId: appKey, hint })) return;
+    // Claimed before the session check, so concurrent searches make one request.
+    const claimed = await app.cache.saveIfNotExists({
+      key: retryKey, value: { requestedAt: Date.now() }, ttl: organicRefreshRetrySeconds,
+    });
+    if (!claimed) return;
+    const sessionValid = await app.validateToken({
+      axios: createCredentialClient(app, requestId),
+      token,
+      payload: { sessionRequired: true, credentials },
+      userId,
+      hint,
+      requestId,
+    });
+    if (!sessionValid) {
+      await shortenRetryWindow();
+      return;
+    }
+    await addJob({
+      type: 'api',
+      method: 'POST',
+      url: `/products/${encodeURIComponent(appKey)}/${encodeURIComponent(userId)}/${encodeURIComponent(hint)}/search`,
+      headers: { authorization: R.prop('authorization', headers) },
+      payload: { forceRefresh: true, fullSyncTrigger: 'organic' },
+    });
+  } catch (err) {
+    console.error(`[organic-refresh][requestId: ${requestId}] ${appKey} refresh request failed: ${err.message}`);
+    await shortenRetryWindow().catch(retryErr => console.error(
+      `[organic-refresh][requestId: ${requestId}] ${appKey} retry window update failed: ${retryErr.message}`,
+    ));
+  }
 };
 
 const createProductSearchUnavailableError = () => {
@@ -537,8 +596,9 @@ const $bookingsProductSearch = plugins => async ({
     forceRefresh,
   };
   const isScopedSearch = hasProductSearchSelector(normalizedRequestBody, appKey);
-  const isDeclaredFullCatalogRefresh = forceRefresh
-    && ['scheduled', 'manual'].indexOf(fullSyncTrigger) >= 0;
+  // Every forced request is a declared full refresh: the trigger is always one
+  // of scheduled, manual or organic after normalization above.
+  const isDeclaredFullCatalogRefresh = forceRefresh;
   const rejectRefresh = async err => {
     // Rejected requests must not overwrite a catalog refresh that already owns the lock.
     await app.cache.saveProductSyncStatus({
@@ -917,6 +977,15 @@ const $bookingsProductSearch = plugins => async ({
         ttl: productSearchRefreshOutcomeTtlSeconds,
         lockKey: pluginExecutionLockKey, lockOwnerToken,
       });
+      if (cachePreserved && !cacheUpdated) {
+        // A kept catalog stays usable for another cache lifetime. Its saved time
+        // is unchanged, so it still counts as stale for the next refresh.
+        await extendCacheTtl({
+          pluginName: appKey,
+          keys: [cacheKey, `${cacheKey}:lastUpdated`],
+          ttl: productSearchCacheTtlSeconds,
+        });
+      }
       const partialSave = catalogRefreshOutcome === 'partial_cache_updated';
       await recordAttempt(partialSave ? 'partial' : (cacheUpdated ? 'succeeded' : 'preserved'), catalogRefreshOutcome,
         cacheUpdated && !partialSave ? { succeededAt: cacheSavedAt || Date.now(), productCount: cachedProductCount,
@@ -931,6 +1000,16 @@ const $bookingsProductSearch = plugins => async ({
         : (Number.isInteger(status) ? `The integration returned HTTP ${status}.`
           : 'The integration could not return a complete product catalog.'));
       if (refreshStarted) await recordAttempt('failed', reason);
+      if (fullSyncTrigger === 'organic') {
+        await app.cache.save({
+          key: `${cacheKey}:organic-refresh`,
+          value: { failedAt: Date.now() },
+          ttl: sessionReason || [401, 428].includes(status)
+            ? organicRefreshSessionRetrySeconds : organicRefreshRetrySeconds,
+        }).catch(retryErr => console.error(
+          `[organic-refresh][requestId: ${requestId}] ${appKey} retry window update failed: ${retryErr.message}`,
+        ));
+      }
       throw err;
     } finally {
       await lockRenewal.stop();
@@ -1039,11 +1118,26 @@ const $bookingsProductSearch = plugins => async ({
 
       const isEffectivelyStale = isStaleByTTR && !doNotCallPluginForProducts;
 
-      // Cache is fresh, a plugin fetch is already running, or the cache is
-      // stale: organic search never starts a catalog refresh. The scheduled
-      // forceRefresh search is the only catalog owner.
-      if (!isEffectivelyStale || hasPluginExecutionLock) {
-        return returnCachedResults('cache_hit', { reason: hasPluginExecutionLock ? 'lockActive' : 'freshCache' });
+      if (hasPluginExecutionLock) {
+        return returnCachedResults('cache_hit', { reason: 'lockActive' });
+      }
+      // The scheduler owns routine catalog refreshes. A search that brings a live
+      // browser session may queue one, because session-bound plugins cannot
+      // refresh from the scheduler (ADR 0011). A catalog close to expiry is due
+      // even when its configured TTR is longer than the cache lifetime.
+      const { credentials } = originalRequestBody;
+      const expiresSoon = async () => {
+        const secondsLeft = await cacheTtl({ pluginName: appKey, key: cacheKey });
+        return secondsLeft > 0 && secondsLeft <= organicRefreshExpiryMarginSeconds;
+      };
+      if (hasSessionCredentials(credentials) && !doNotCallPluginForProducts
+        && (isEffectivelyStale || await expiresSoon())) {
+        await requestOrganicCatalogRefresh({
+          app, appKey, userId, hint, token, configuration, requestId, headers, credentials,
+        });
+      }
+      if (!isEffectivelyStale) {
+        return returnCachedResults('cache_hit', { reason: 'freshCache' });
       }
       return returnCachedResults('stale_served', { reason: 'awaitingScheduledRefresh' });
     }
