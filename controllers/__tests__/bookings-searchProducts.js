@@ -2474,6 +2474,23 @@ describe('Organic catalog refresh with a live session', () => {
     expect(await retryWindowSeconds()).toBeGreaterThan(5 * 60 * 60);
   });
 
+  it('handles a session check that rejects without an error object', async () => {
+    await populateStaleCache();
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    organicPlugin.validateToken.mockRejectedValue(undefined);
+    try {
+      const result = await search({ credentials });
+      await settle();
+
+      expect(result.products).toEqual(cachedProducts);
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(await retryWindowSeconds()).toBeGreaterThan(5 * 60 * 60);
+    } finally {
+      process.removeListener('unhandledRejection', unhandled);
+    }
+  });
+
   it('does not queue a refresh for a plugin that refreshes without a session', async () => {
     const otherUserId = chance.guid();
     await globalUtils.appSetup({

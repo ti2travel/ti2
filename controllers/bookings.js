@@ -206,7 +206,7 @@ const requestOrganicCatalogRefresh = async ({
   app, appKey, userId, hint, token, requestId, headers, credentials, cacheKey, isStale,
 }) => {
   const logFailure = (step, err) => console.error(
-    `[organic-refresh][requestId: ${requestId}] ${appKey} ${step} failed: ${err.message}`,
+    `[organic-refresh][requestId: ${requestId}] ${appKey} ${step} failed: ${R.propOr(err, 'message', err || {})}`,
   );
   try {
     if (!isStale) {
@@ -1157,7 +1157,7 @@ const $bookingsProductSearch = plugins => async ({
           credentials,
           cacheKey,
           isStale: isEffectivelyStale,
-        });
+        }).catch(err => console.error(`[organic-refresh][requestId: ${requestId}] ${appKey}`, err));
       }
       if (!isEffectivelyStale) {
         return returnCachedResults('cache_hit', { reason: 'freshCache' });
