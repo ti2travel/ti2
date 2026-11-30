@@ -548,7 +548,7 @@ components:
           description: Execute the request through the Ti2 worker.
         fullSyncTrigger:
           type: string
-          description: Catalog refresh owner. Forced requests default to manual when omitted. Forced scheduled, manual and organic refreshes reject selector fields. Ti2 queues forced organic refreshes itself when a search with session credentials finds a due catalog.
+          description: Catalog refresh owner. Forced requests default to manual when omitted. Forced scheduled, manual and organic refreshes reject selector fields. Ti2 queues forced organic refreshes itself when a TourPlan NX search with session credentials finds a due catalog.
           enum:
             - organic
             - scheduled

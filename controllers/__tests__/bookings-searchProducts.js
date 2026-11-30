@@ -2304,14 +2304,21 @@ describe('Organic catalog refresh with a live session', () => {
     hint: organicHint,
     operationId: 'bookingsProductSearch',
   });
+  // Only TourPlan NX refreshes need a live session, so only it gets organic refreshes.
+  const organicApp = 'tourplannx';
   const search = (payload = {}) => globalDoApiPost({
-    url: `/products/lockTestPlugin/${organicUserId}/${organicHint}/search`,
+    url: `/products/${organicApp}/${organicUserId}/${organicHint}/search`,
     token: organicToken,
     payload,
   });
+  // Without a refresh to wait for, gives a background refresh request time to finish.
+  const settle = () => global.sleep(150);
+  const waitFor = async check => {
+    for (let attempt = 0; attempt < 40 && !check(); attempt += 1) await global.sleep(25);
+  };
   const setupIntegration = async (token = {}) => {
     await globalUtils.appSetup({
-      appName: 'lockTestPlugin',
+      appName: organicApp,
       userId: organicUserId,
       tokenHint: organicHint,
       token: {
@@ -2332,9 +2339,9 @@ describe('Organic catalog refresh with a live session', () => {
   };
 
   beforeAll(async () => {
-    organicPlugin = globalPlugins.find(p => p.name === 'lockTestPlugin');
+    organicPlugin = globalPlugins.find(p => p.name === organicApp);
     const setupData = await globalUtils.appSetup({
-      appName: 'lockTestPlugin',
+      appName: organicApp,
       tokenHint: organicHint,
       token: {
         endpoint: 'https://organic.example.test',
@@ -2355,7 +2362,7 @@ describe('Organic catalog refresh with a live session', () => {
     organicPlugin.validateToken.mockResolvedValue(true);
     const key = organicCacheKey();
     await Promise.all(['', ':lastUpdated', ':lock', ':lock:outcome', ':sync-status', ':organic-refresh']
-      .map(suffix => cache.drop({ pluginName: 'lockTestPlugin', key: `${key}${suffix}` })));
+      .map(suffix => cache.drop({ pluginName: organicApp, key: `${key}${suffix}` })));
     await setupIntegration();
     addJob.mockClear();
   });
@@ -2364,6 +2371,7 @@ describe('Organic catalog refresh with a live session', () => {
     await populateStaleCache();
 
     const result = await search({ credentials });
+    await waitFor(() => addJob.mock.calls.length > 0);
 
     expect(result.products).toEqual(cachedProducts);
     expect(organicPlugin.searchProducts).not.toHaveBeenCalled();
@@ -2377,19 +2385,38 @@ describe('Organic catalog refresh with a live session', () => {
     expect(job).toEqual({
       type: 'api',
       method: 'POST',
-      url: `/products/lockTestPlugin/${organicUserId}/${organicHint}/search`,
+      url: `/products/${organicApp}/${organicUserId}/${organicHint}/search`,
       headers: { authorization: `Bearer ${organicToken}` },
       payload: { forceRefresh: true, fullSyncTrigger: 'organic' },
     });
     expect(JSON.stringify(job)).not.toContain('browser-cookie');
   });
 
-  const retryWindowSeconds = () => cache.cache.ttl(`lockTestPlugin:${organicCacheKey()}:organic-refresh`);
+  const retryWindowSeconds = () => cache.cache.ttl(`${organicApp}:${organicCacheKey()}:organic-refresh`);
+
+  it('returns the cached products without waiting for the session check', async () => {
+    await populateStaleCache();
+    let releaseSessionCheck;
+    organicPlugin.validateToken.mockImplementation(() => new Promise(resolve => {
+      releaseSessionCheck = () => resolve(true);
+    }));
+
+    const result = await search({ credentials });
+
+    expect(result.products).toEqual(cachedProducts);
+    expect(addJob).not.toHaveBeenCalled();
+    await waitFor(() => Boolean(releaseSessionCheck));
+    releaseSessionCheck();
+    await waitFor(() => addJob.mock.calls.length > 0);
+    expect(addJob).toHaveBeenCalledTimes(1);
+  });
 
   it('queues one refresh for many concurrent searches', async () => {
     await populateStaleCache();
 
     const results = await Promise.all([1, 2, 3].map(() => search({ credentials })));
+    await waitFor(() => addJob.mock.calls.length > 0);
+    await settle();
 
     results.forEach(result => expect(result.products).toEqual(cachedProducts));
     expect(organicPlugin.validateToken).toHaveBeenCalledTimes(1);
@@ -2399,39 +2426,97 @@ describe('Organic catalog refresh with a live session', () => {
   it('does not queue again inside the 6-hour window after a queued refresh', async () => {
     await populateStaleCache();
     await search({ credentials });
+    await waitFor(() => addJob.mock.calls.length > 0);
     addJob.mockClear();
 
     await search({ credentials });
+    await settle();
 
     expect(addJob).not.toHaveBeenCalled();
     expect(await retryWindowSeconds()).toBeGreaterThan(5 * 60 * 60);
   });
 
-  it('allows a new attempt after 15 minutes when the session check fails', async () => {
+  it('allows a new attempt after 15 minutes when the session is not valid', async () => {
     await populateStaleCache();
     organicPlugin.validateToken.mockResolvedValue(false);
 
     await search({ credentials });
+    await settle();
 
     expect(await retryWindowSeconds()).toBeGreaterThan(0);
     expect(await retryWindowSeconds()).toBeLessThanOrEqual(15 * 60);
   });
 
-  it('allows a new attempt after 15 minutes when the refresh cannot be queued', async () => {
+  it('allows a new attempt after 15 minutes when the session check reports a session error', async () => {
     await populateStaleCache();
-    addJob.mockRejectedValue(new Error('queue down'));
+    organicPlugin.validateToken.mockRejectedValue(
+      Object.assign(new Error('session expired'), { code: 'externalSessionInvalid', status: 401 }),
+    );
 
     await search({ credentials });
+    await settle();
 
     expect(await retryWindowSeconds()).toBeGreaterThan(0);
     expect(await retryWindowSeconds()).toBeLessThanOrEqual(15 * 60);
+  });
+
+  it.each([
+    ['the session check cannot reach the booking system', () => organicPlugin.validateToken.mockRejectedValue(new Error('connect ETIMEDOUT'))],
+    ['the refresh cannot be queued', () => addJob.mockRejectedValue(new Error('queue down'))],
+  ])('keeps the 6-hour window when %s', async (_, fail) => {
+    await populateStaleCache();
+    fail();
+
+    const result = await search({ credentials });
+    await settle();
+
+    expect(result.products).toEqual(cachedProducts);
+    expect(await retryWindowSeconds()).toBeGreaterThan(5 * 60 * 60);
+  });
+
+  it('does not queue a refresh for a plugin that refreshes without a session', async () => {
+    const otherUserId = chance.guid();
+    await globalUtils.appSetup({
+      appName: 'lockTestPlugin',
+      userId: otherUserId,
+      tokenHint: organicHint,
+      token: { endpoint: 'https://other.example.test', apiKey: 'other-key', ttlForProducts: 1,
+        configuration: { scheduledProductSyncEnabled: true } },
+    });
+    const otherPlugin = globalPlugins.find(p => p.name === 'lockTestPlugin');
+    const otherSearch = payload => globalDoApiPost({
+      url: `/products/lockTestPlugin/${otherUserId}/${organicHint}/search`,
+      token: globalUtils.createUserToken(otherUserId),
+      payload,
+    });
+    otherPlugin.searchProducts.mockResolvedValueOnce({ products: cachedProducts });
+    await otherSearch({});
+    await global.sleep(1200);
+    otherPlugin.validateToken.mockClear();
+    addJob.mockClear();
+
+    const result = await otherSearch({ credentials });
+    await settle();
+
+    expect(result.products).toEqual(cachedProducts);
+    expect(otherPlugin.validateToken).not.toHaveBeenCalled();
+    expect(addJob).not.toHaveBeenCalled();
+  });
+
+  it('does not set a retry window when an ordinary cache miss fails', async () => {
+    organicPlugin.searchProducts.mockRejectedValueOnce(Object.assign(new Error('supplier down'), { status: 502 }));
+
+    await expect(search({ credentials })).rejects.toBeTruthy();
+
+    expect(await retryWindowSeconds()).toBe(-2);
   });
 
   it('does not queue a refresh while a catalog refresh is running', async () => {
     await populateStaleCache();
-    await cache.save({ pluginName: 'lockTestPlugin', key: `${organicCacheKey()}:lock`, value: 'running', ttl: 60 });
+    await cache.save({ pluginName: organicApp, key: `${organicCacheKey()}:lock`, value: 'running', ttl: 60 });
 
     const result = await search({ credentials });
+    await settle();
 
     expect(result.products).toEqual(cachedProducts);
     expect(addJob).not.toHaveBeenCalled();
@@ -2439,7 +2524,7 @@ describe('Organic catalog refresh with a live session', () => {
 
   describe('the queued organic refresh', () => {
     const organicRefresh = () => search({ forceRefresh: true, fullSyncTrigger: 'organic' });
-    const syncStatus = () => cache.get({ pluginName: 'lockTestPlugin', key: `${organicCacheKey()}:sync-status` });
+    const syncStatus = () => cache.get({ pluginName: organicApp, key: `${organicCacheKey()}:sync-status` });
 
     it('saves the catalog and records trigger organic in the sync status', async () => {
       const refreshedProducts = [{ productId: 'organic-2', productName: 'Organic Two', options: [{ optionId: 'o2' }] }];
@@ -2465,17 +2550,17 @@ describe('Organic catalog refresh with a live session', () => {
       organicPlugin.searchProducts.mockResolvedValueOnce({ products: existing });
       await search();
       const key = organicCacheKey();
-      const lastUpdated = await cache.get({ pluginName: 'lockTestPlugin', key: `${key}:lastUpdated` });
-      await cache.cache.expire(`lockTestPlugin:${key}`, 100);
-      await cache.cache.expire(`lockTestPlugin:${key}:lastUpdated`, 100);
+      const lastUpdated = await cache.get({ pluginName: organicApp, key: `${key}:lastUpdated` });
+      await cache.cache.expire(`${organicApp}:${key}`, 100);
+      await cache.cache.expire(`${organicApp}:${key}:lastUpdated`, 100);
       organicPlugin.searchProducts.mockResolvedValueOnce(refreshResult);
 
       const result = await organicRefresh();
 
       expect(result).toEqual(expect.objectContaining({ cacheUpdated: false, cachePreserved: true }));
-      expect(await cache.cache.ttl(`lockTestPlugin:${key}`)).toBeGreaterThan(29 * 24 * 60 * 60);
-      expect(await cache.cache.ttl(`lockTestPlugin:${key}:lastUpdated`)).toBeGreaterThan(29 * 24 * 60 * 60);
-      expect(await cache.get({ pluginName: 'lockTestPlugin', key: `${key}:lastUpdated` })).toBe(lastUpdated);
+      expect(await cache.cache.ttl(`${organicApp}:${key}`)).toBeGreaterThan(29 * 24 * 60 * 60);
+      expect(await cache.cache.ttl(`${organicApp}:${key}:lastUpdated`)).toBeGreaterThan(29 * 24 * 60 * 60);
+      expect(await cache.get({ pluginName: organicApp, key: `${key}:lastUpdated` })).toBe(lastUpdated);
       expect((await syncStatus()).lastAttempt.status).not.toBe('succeeded');
     });
 
@@ -2502,6 +2587,7 @@ describe('Organic catalog refresh with a live session', () => {
     await populateStaleCache();
 
     const result = await search();
+    await settle();
 
     expect(result.products).toEqual(cachedProducts);
     expect(organicPlugin.validateToken).not.toHaveBeenCalled();
@@ -2512,10 +2598,11 @@ describe('Organic catalog refresh with a live session', () => {
     await setupIntegration({ ttlForProducts: 40 * 24 * 60 * 60 });
     organicPlugin.searchProducts.mockResolvedValueOnce({ products: cachedProducts });
     await search();
-    await cache.cache.expire(`lockTestPlugin:${organicCacheKey()}`, 6 * 24 * 60 * 60);
+    await cache.cache.expire(`${organicApp}:${organicCacheKey()}`, 6 * 24 * 60 * 60);
     addJob.mockClear();
 
     const result = await search({ credentials });
+    await waitFor(() => addJob.mock.calls.length > 0);
 
     expect(result.products).toEqual(cachedProducts);
     expect(addJob).toHaveBeenCalledTimes(1);
@@ -2528,26 +2615,18 @@ describe('Organic catalog refresh with a live session', () => {
     addJob.mockClear();
 
     const result = await search({ credentials });
+    await settle();
 
     expect(result.products).toEqual(cachedProducts);
     expect(addJob).not.toHaveBeenCalled();
   });
 
-  it('does not queue a refresh when the session check fails', async () => {
+  it('does not queue a refresh when the session is not valid', async () => {
     await populateStaleCache();
     organicPlugin.validateToken.mockResolvedValue(false);
 
     const result = await search({ credentials });
-
-    expect(result.products).toEqual(cachedProducts);
-    expect(addJob).not.toHaveBeenCalled();
-  });
-
-  it('returns the cached products when the session check throws', async () => {
-    await populateStaleCache();
-    organicPlugin.validateToken.mockRejectedValue(new Error('NX unreachable'));
-
-    const result = await search({ credentials });
+    await settle();
 
     expect(result.products).toEqual(cachedProducts);
     expect(addJob).not.toHaveBeenCalled();
@@ -2558,6 +2637,7 @@ describe('Organic catalog refresh with a live session', () => {
     await populateStaleCache();
 
     const result = await search({ credentials });
+    await settle();
 
     expect(result.products).toEqual(cachedProducts);
     expect(organicPlugin.validateToken).not.toHaveBeenCalled();
@@ -2570,6 +2650,7 @@ describe('Organic catalog refresh with a live session', () => {
     organicPlugin.capabilities = {};
     try {
       const result = await search({ credentials });
+      await settle();
 
       expect(result.products).toEqual(cachedProducts);
       expect(organicPlugin.validateToken).not.toHaveBeenCalled();
@@ -2583,7 +2664,7 @@ describe('Organic catalog refresh with a live session', () => {
     await populateStaleCache();
     await IntegrationLifecycle.upsert({
       userId: organicUserId,
-      integrationId: 'lockTestPlugin',
+      integrationId: organicApp,
       hint: organicHint,
       status: 'deleting',
       requestId: 'organic-removal',
@@ -2591,24 +2672,15 @@ describe('Organic catalog refresh with a live session', () => {
     });
     try {
       const result = await search({ credentials });
+      await settle();
 
       expect(result.products).toEqual(cachedProducts);
       expect(organicPlugin.validateToken).not.toHaveBeenCalled();
       expect(addJob).not.toHaveBeenCalled();
     } finally {
       await IntegrationLifecycle.destroy({
-        where: { userId: organicUserId, integrationId: 'lockTestPlugin', hint: organicHint },
+        where: { userId: organicUserId, integrationId: organicApp, hint: organicHint },
       });
     }
-  });
-
-  it('returns the cached products when the refresh cannot be queued', async () => {
-    await populateStaleCache();
-    addJob.mockRejectedValue(new Error('queue down'));
-
-    const result = await search({ credentials });
-
-    expect(result.products).toEqual(cachedProducts);
-    expect(addJob).toHaveBeenCalledTimes(1);
   });
 });

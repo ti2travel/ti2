@@ -32,7 +32,7 @@ The `$bookingsProductSearch` function in `controllers/bookings.js` implements a 
         *   This is the catalog refresh owner. The system fetches fresh data from the plugin.
         *   Ti2 rejects the request unless the host declared `weeklyProductCatalogSync: true` for the plugin. Manual audit reasons may override timing admission, but not catalog-completeness eligibility.
         *   An omitted `fullSyncTrigger` is treated as `manual`, and manual refreshes require a non-blank `admissionOverrideReason`. Weekly scheduler requests must explicitly send `fullSyncTrigger: scheduled`.
-        *   Unless `fullSyncTrigger: organic` is explicit, a force refresh is a scheduled or manual full-catalog request and rejects `searchInput`, `optionId`, `productId`, `productName`, and `lastUpdatedFrom` selectors. `searchInput: "*"` is unscoped. Session `credentials` and `scheduledProductSyncEnabled` are control fields, not selectors; credentials are forwarded to the plugin.
+        *   Every force refresh (scheduled, manual or organic) is a full-catalog request and rejects `searchInput`, `optionId`, `productId`, `productName`, and `lastUpdatedFrom` selectors. `searchInput: "*"` is unscoped. Session `credentials` and `scheduledProductSyncEnabled` are control fields, not selectors; credentials are forwarded to the plugin. Ti2 sends forced organic refreshes itself (Condition 4).
         *   The `fetchFromPluginAndCache` helper function is invoked. This function:
             *   Sets the `pluginExecutionLockKey` before calling the plugin to prevent other concurrent direct calls.
             *   Calls the plugin's product search method.
@@ -44,9 +44,10 @@ The `$bookingsProductSearch` function in `controllers/bookings.js` implements a 
         *   The response includes `catalogRefreshOutcome`, `cacheUpdated`, `cachePreserved`, and `cachedProductCount`. `catalogRefreshOutcome` is authoritative; background-job `success` only means the HTTP request completed and does not prove a terminal catalog write.
 
     *   **Condition 4: Cache Exists AND NOT `forceRefresh`**:
-        *   Organic search never starts a catalog refresh.
-        *   If the cache is fresh, or a plugin fetch is already running, serve the cache.
-        *   If the cache is stale, serve it while the scheduler separately owns the next `forceRefresh` catalog sync.
+        *   If a plugin fetch is already running, serve the cache.
+        *   Otherwise serve the cache (fresh or stale). The scheduler owns the routine `forceRefresh` catalog sync.
+        *   Exception for TourPlan NX: when the search carries browser session `credentials` and the catalog is stale or expires within 7 days, Ti2 queues an organic refresh in the background (`requestOrganicCatalogRefresh`). It requires scheduled sync enabled, `weeklyProductCatalogSync`, no pending integration removal, a valid session from `validateToken`, and no attempt inside the retry window (15 minutes after a session failure, 6 hours otherwise). The job is the manual background API job with `forceRefresh: true` and `fullSyncTrigger: organic`; it never carries session cookies. The search never waits for it.
+        *   When any refresh keeps the existing catalog (empty, partial without products, or suspicious shrink), Ti2 resets the expiry of the catalog and `lastUpdated` without changing the saved time.
 
     *   **Condition 5: No Cache Content AND NOT `forceRefresh` AND NOT `doNotCallPluginForProducts`**:
         *   Cache miss still fetches from the plugin so search can return products.

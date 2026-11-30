@@ -122,17 +122,19 @@ without calling the adapter or changing the saved catalog/status. Opting out doe
 not cancel a refresh already executing. Manual refreshes and organic searches
 remain available; Ti2 saves do not automatically start Chroma indexing.
 
-An ordinary (not forced, not `cacheOnly`) search that carries browser session
-`credentials` can queue an organic catalog refresh. It does so when the saved
-catalog is older than its TTR or expires within 7 days, the connection's
-scheduled sync is enabled, the plugin reports `weeklyProductCatalogSync`, the
-integration is not being removed, and no refresh is running. Ti2 first checks
-the session with the plugin's `validateToken` (`sessionRequired: true`), then
-queues the same background API job as a manual refresh, with `forceRefresh: true`
-and `fullSyncTrigger: "organic"`. The search always returns the cached catalog at
-once. A per-catalog retry window limits attempts: 15 minutes after a session
-failure (HTTP 401/428), 6 hours otherwise. Session cookies are never put in the
-job. See ADR 0011 in the TourConnect docs.
+TourPlan NX refreshes need a live browser session, so the weekly scheduler
+cannot refresh them alone. An ordinary (not forced, not `cacheOnly`) TourPlan NX
+search that carries browser session `credentials` can queue an organic catalog
+refresh. It does so when the saved catalog is older than its TTR or expires
+within 7 days, the connection's scheduled sync is enabled, the plugin reports
+`weeklyProductCatalogSync`, the integration is not being removed, and no refresh
+is running. In the background, Ti2 checks the session with the plugin's
+`validateToken` (`sessionRequired: true`), then queues the same API job as a
+manual background refresh, with `forceRefresh: true` and
+`fullSyncTrigger: "organic"`. The search returns the cached catalog without
+waiting. A per-catalog retry window limits attempts: 15 minutes after a session
+failure (an invalid session, HTTP 401 or 428), 6 hours after any other failure.
+Session cookies are never put in the job.
 
 When a refresh keeps the existing catalog (empty, partial, or suspiciously
 shrunken result), Ti2 resets the expiry of the catalog and its `lastUpdated`

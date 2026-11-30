@@ -184,25 +184,43 @@ const hasSessionCredentials = credentials => {
   return Array.isArray(cookies) && cookies.length > 0;
 };
 
-// Queues a full catalog refresh for a search that carries a live browser session.
-// The refresh runs as the same API job a manual background refresh uses, so it
-// keeps the refresh lock, versioned save and sync status. Never fails the search.
+const organicRefreshRetryKey = cacheKey => `${cacheKey}:organic-refresh`;
+
+const isSessionFailure = err => Boolean(err) && (
+  ['externalSessionRequired', 'externalSessionInvalid'].includes(err.code)
+  || [401, 428].includes(R.path(['response', 'status'], err) || err.status)
+);
+
+// A session failure retries soon, after the consultant signs in again.
+const setOrganicRefreshRetryWindow = ({ app, cacheKey, sessionFailure }) => app.cache.save({
+  key: organicRefreshRetryKey(cacheKey),
+  value: { retryAfterFailureAt: Date.now() },
+  ttl: sessionFailure ? organicRefreshSessionRetrySeconds : organicRefreshRetrySeconds,
+});
+
+// Queues a full catalog refresh when a TourPlan NX search carries a live browser
+// session and the catalog is due (ADR 0011). The refresh runs as the same API job
+// a manual background refresh uses, so it keeps the refresh lock, versioned save
+// and sync status. The search does not wait for this, and it never fails it.
 const requestOrganicCatalogRefresh = async ({
-  app, appKey, userId, hint, token, configuration, requestId, headers, credentials,
+  app, appKey, userId, hint, token, requestId, headers, credentials, cacheKey, isStale,
 }) => {
-  if (R.prop('scheduledProductSyncEnabled', configuration) !== true
-    || R.path(['capabilities', 'weeklyProductCatalogSync'], app) !== true) return;
-  const retryKey = `${productSearchCacheKey({ userId, hint })}:organic-refresh`;
-  const shortenRetryWindow = () => app.cache.save({
-    key: retryKey, value: { requestedAt: Date.now() }, ttl: organicRefreshSessionRetrySeconds,
-  });
+  const logFailure = (step, err) => console.error(
+    `[organic-refresh][requestId: ${requestId}] ${appKey} ${step} failed: ${err.message}`,
+  );
   try {
-    if (await isRemovalPending({ userId, integrationId: appKey, hint })) return;
-    // Claimed before the session check, so concurrent searches make one request.
+    if (!isStale) {
+      // A catalog close to expiry is due even when its TTR is longer than its lifetime.
+      const secondsLeft = await cacheTtl({ pluginName: appKey, key: cacheKey });
+      if (secondsLeft < 0 || secondsLeft > organicRefreshExpiryMarginSeconds) return;
+    }
+    // Claimed first, so concurrent searches make one request.
     const claimed = await app.cache.saveIfNotExists({
-      key: retryKey, value: { requestedAt: Date.now() }, ttl: organicRefreshRetrySeconds,
+      key: organicRefreshRetryKey(cacheKey),
+      value: { requestedAt: Date.now() },
+      ttl: organicRefreshRetrySeconds,
     });
-    if (!claimed) return;
+    if (!claimed || await isRemovalPending({ userId, integrationId: appKey, hint })) return;
     const sessionValid = await app.validateToken({
       axios: createCredentialClient(app, requestId),
       token,
@@ -212,7 +230,7 @@ const requestOrganicCatalogRefresh = async ({
       requestId,
     });
     if (!sessionValid) {
-      await shortenRetryWindow();
+      await setOrganicRefreshRetryWindow({ app, cacheKey, sessionFailure: true });
       return;
     }
     await addJob({
@@ -223,10 +241,12 @@ const requestOrganicCatalogRefresh = async ({
       payload: { forceRefresh: true, fullSyncTrigger: 'organic' },
     });
   } catch (err) {
-    console.error(`[organic-refresh][requestId: ${requestId}] ${appKey} refresh request failed: ${err.message}`);
-    await shortenRetryWindow().catch(retryErr => console.error(
-      `[organic-refresh][requestId: ${requestId}] ${appKey} retry window update failed: ${retryErr.message}`,
-    ));
+    logFailure('refresh request', err);
+    // Other failures keep the 6-hour window claimed above.
+    if (isSessionFailure(err)) {
+      await setOrganicRefreshRetryWindow({ app, cacheKey, sessionFailure: true })
+        .catch(retryErr => logFailure('retry window update', retryErr));
+    }
   }
 };
 
@@ -1000,12 +1020,9 @@ const $bookingsProductSearch = plugins => async ({
         : (Number.isInteger(status) ? `The integration returned HTTP ${status}.`
           : 'The integration could not return a complete product catalog.'));
       if (refreshStarted) await recordAttempt('failed', reason);
-      if (fullSyncTrigger === 'organic') {
-        await app.cache.save({
-          key: `${cacheKey}:organic-refresh`,
-          value: { failedAt: Date.now() },
-          ttl: sessionReason || [401, 428].includes(status)
-            ? organicRefreshSessionRetrySeconds : organicRefreshRetrySeconds,
+      if (forceRefresh && fullSyncTrigger === 'organic') {
+        await setOrganicRefreshRetryWindow({
+          app, cacheKey, sessionFailure: isSessionFailure(err),
         }).catch(retryErr => console.error(
           `[organic-refresh][requestId: ${requestId}] ${appKey} retry window update failed: ${retryErr.message}`,
         ));
@@ -1121,19 +1138,23 @@ const $bookingsProductSearch = plugins => async ({
       if (hasPluginExecutionLock) {
         return returnCachedResults('cache_hit', { reason: 'lockActive' });
       }
-      // The scheduler owns routine catalog refreshes. A search that brings a live
-      // browser session may queue one, because session-bound plugins cannot
-      // refresh from the scheduler (ADR 0011). A catalog close to expiry is due
-      // even when its configured TTR is longer than the cache lifetime.
+      // The scheduler owns routine catalog refreshes. TourPlan NX refreshes need a
+      // live browser session, so a search that brings one may queue a refresh.
       const { credentials } = originalRequestBody;
-      const expiresSoon = async () => {
-        const secondsLeft = await cacheTtl({ pluginName: appKey, key: cacheKey });
-        return secondsLeft > 0 && secondsLeft <= organicRefreshExpiryMarginSeconds;
-      };
-      if (hasSessionCredentials(credentials) && !doNotCallPluginForProducts
-        && (isEffectivelyStale || await expiresSoon())) {
-        await requestOrganicCatalogRefresh({
-          app, appKey, userId, hint, token, configuration, requestId, headers, credentials,
+      if (appKey === 'tourplannx' && hasSessionCredentials(credentials)
+        && R.prop('scheduledProductSyncEnabled', configuration) === true
+        && R.path(['capabilities', 'weeklyProductCatalogSync'], app) === true) {
+        requestOrganicCatalogRefresh({
+          app,
+          appKey,
+          userId,
+          hint,
+          token,
+          requestId,
+          headers,
+          credentials,
+          cacheKey,
+          isStale: isEffectivelyStale,
         });
       }
       if (!isEffectivelyStale) {
