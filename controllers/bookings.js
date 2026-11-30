@@ -214,13 +214,15 @@ const requestOrganicCatalogRefresh = async ({
       const secondsLeft = await cacheTtl({ pluginName: appKey, key: cacheKey });
       if (secondsLeft < 0 || secondsLeft > organicRefreshExpiryMarginSeconds) return;
     }
-    // Claimed first, so concurrent searches make one request.
+    // Checked before the claim, so a search during removal does not use up the window.
+    if (await isRemovalPending({ userId, integrationId: appKey, hint })) return;
+    // Claimed before the session check, so concurrent searches make one request.
     const claimed = await app.cache.saveIfNotExists({
       key: organicRefreshRetryKey(cacheKey),
       value: { requestedAt: Date.now() },
       ttl: organicRefreshRetrySeconds,
     });
-    if (!claimed || await isRemovalPending({ userId, integrationId: appKey, hint })) return;
+    if (!claimed) return;
     const sessionValid = await app.validateToken({
       axios: createCredentialClient(app, requestId),
       token,

@@ -2683,4 +2683,20 @@ describe('Organic catalog refresh with a live session', () => {
       });
     }
   });
+
+  it('queues a refresh once a pending integration removal no longer applies', async () => {
+    await populateStaleCache();
+    const removal = { userId: organicUserId, integrationId: organicApp, hint: organicHint };
+    await IntegrationLifecycle.upsert({
+      ...removal, status: 'failed', requestId: 'organic-removal', requestedAt: new Date(),
+    });
+    await search({ credentials });
+    await settle();
+    await IntegrationLifecycle.destroy({ where: removal });
+
+    await search({ credentials });
+    await waitFor(() => addJob.mock.calls.length > 0);
+
+    expect(addJob).toHaveBeenCalledTimes(1);
+  });
 });
