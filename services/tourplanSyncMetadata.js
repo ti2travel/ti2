@@ -12,7 +12,6 @@ const startAfterProductSync = async ({ url, payload, result, plugins = [] }) => 
   const match = productSearchPath.exec(url || '');
   const fullSyncTrigger = resolveFullSyncTrigger(payload || {});
   if (!match || payload.forceRefresh !== true
-    || !['manual', 'scheduled'].includes(fullSyncTrigger)
     || hasProductSearchSelector(payload)
     || !result.success || !result.result || result.result.cacheUpdated !== true
     || result.result.catalogPartial || result.result.partial

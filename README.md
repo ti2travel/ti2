@@ -122,7 +122,26 @@ without calling the adapter or changing the saved catalog/status. Opting out doe
 not cancel a refresh already executing. Manual refreshes and organic searches
 remain available; Ti2 saves do not automatically start Chroma indexing.
 
-Scheduled and manual refreshes reject `searchInput`, `optionId`, `productId`,
+TourPlan NX refreshes need a live browser session, so the weekly scheduler
+cannot refresh them alone. An ordinary (not forced, not `cacheOnly`) TourPlan NX
+search that carries browser session `credentials` can queue an organic catalog
+refresh. It does so when the saved catalog is older than its TTR or expires
+within 7 days, the connection's scheduled sync is enabled, the plugin reports
+`weeklyProductCatalogSync`, the integration is not being removed, and no refresh
+is running. In the background, Ti2 checks the session with the plugin's
+`validateToken` (`sessionRequired: true`), then queues the same API job as a
+manual background refresh, with `forceRefresh: true` and
+`fullSyncTrigger: "organic"`. The search returns the cached catalog without
+waiting. A per-catalog retry window limits attempts: 15 minutes after a session
+failure (an invalid session, HTTP 401 or 428), 6 hours after any other failure.
+Session cookies are never put in the job.
+
+When a refresh keeps the existing catalog (empty, partial, or suspiciously
+shrunken result), Ti2 resets the expiry of the catalog and its `lastUpdated`
+key. The saved time does not change, so the catalog stays stale for the next
+refresh.
+
+Scheduled, manual, and organic refreshes reject `searchInput`, `optionId`, `productId`,
 `productName`, or `lastUpdatedFrom` selectors. An empty `searchInput` or
 `searchInput: "*"`, or an empty `optionId` array, represents the full catalog.
 Scheduler-owned requests may also carry `fullSyncStartedAt` and

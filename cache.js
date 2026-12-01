@@ -244,6 +244,14 @@ const dropIfValue = async ({
   return result === 1;
 };
 
+// Seconds left before the key expires; -1 without expiry, -2 when missing.
+const ttl = async ({ pluginName, key }) => cache.ttl(buildKey({ pluginName, key }));
+
+// Resets the expiry of existing keys. Missing keys stay missing.
+const extendTtl = async ({ pluginName, keys: keyParams, ttl: seconds }) => Promise.all(
+  keyParams.map(key => cache.expire(buildKey({ pluginName, key }), seconds)),
+);
+
 const get = async ({
   pluginName,
   key: keyParam,
@@ -461,4 +469,6 @@ module.exports = {
   get,
   keys,
   scan,
+  ttl,
+  extendTtl,
 };

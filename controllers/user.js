@@ -2,8 +2,8 @@
 const { Op } = require('sequelize');
 
 const { IntegrationLifecycle, UserAppKey } = require('../models');
+const { pendingRemovalStatuses: pendingCleanupStatuses } = require('../services/integrationLifecycle');
 
-const pendingCleanupStatuses = ['deleting', 'external_cleanup', 'failed'];
 const integrationKey = ({ integrationId, hint }) => JSON.stringify([integrationId, hint]);
 
 const userAppList = async (req, res, next) => {

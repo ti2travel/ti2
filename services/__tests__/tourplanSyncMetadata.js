@@ -17,7 +17,7 @@ beforeEach(() => {
   recordProductCacheSave.mockReset();
 });
 
-it.each(['manual', 'scheduled'])('waits for Filematch to accept %s refresh', async fullSyncTrigger => {
+it.each(['manual', 'scheduled', 'organic'])('waits for Filematch to accept %s refresh', async fullSyncTrigger => {
   recordProductCacheSave.mockResolvedValue('catalog-generation');
   await expect(sync({ payload: { forceRefresh: true, fullSyncTrigger } }))
     .resolves.toBe('catalog-generation');
@@ -90,7 +90,7 @@ it('does not generate for failed, unchanged, or unrelated searches', async () =>
   await sync({ result: { success: false, result: { cacheUpdated: true } } });
   await sync({ result: { success: true, result: { cacheUpdated: false } } });
   await sync({ url: '/products/tourplan/company-1/Desk%20A/search' });
-  await sync({ payload: { forceRefresh: true, fullSyncTrigger: 'organic' } });
+  await sync({ payload: { forceRefresh: false, fullSyncTrigger: 'organic' } });
   expect(recordProductCacheSave).not.toHaveBeenCalled();
 });
 
