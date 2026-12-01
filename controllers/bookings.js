@@ -1186,7 +1186,7 @@ const readCatalogCacheLifetime = async ({ appKey, key }) => {
     if (ttlSeconds === -1) return { state: 'no_expiry', ...none };
     return { state: 'present', ttlSeconds, expiresAt: Date.now() + ttlSeconds * 1000 };
   } catch (err) {
-    console.error('Product catalog TTL read failed', { appKey, message: R.propOr(err, 'message', err || {}) });
+    console.error('Product catalog TTL read failed', { appKey, message: R.pathOr('unknown', ['message'], err || {}) });
     return { state: 'unavailable', ...none };
   }
 };
