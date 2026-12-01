@@ -54,6 +54,10 @@ The `$bookingsProductSearch` function in `controllers/bookings.js` implements a 
         *   It calls `fetchFromPluginAndCache` (which sets `pluginExecutionLockKey`, calls the plugin, caches results, and drops the lock) to get initial data.
         *   The (potentially filtered) results are returned to the client.
 
+## Catalog sync status (`productSyncStatus`)
+
+`GET /products/{appKey}/{userId}/{hint}/sync-status` reads the `:sync-status` record (last save, last success, last attempt with its trigger) without calling the plugin. It also returns `catalogCache`, the saved catalog's remaining lifetime from the Redis TTL of the catalog key: `state` is `present` (with `ttlSeconds` and `expiresAt` in epoch milliseconds), `missing`, `no_expiry`, or `unavailable` when the TTL read fails. A failed TTL read does not fail the request. The backend's weekly catalog health digest reads this field.
+
 ## Locking Mechanisms Explained
 
 1.  **`pluginExecutionLockKey` (derived from `${cacheKey}:lock`)**:

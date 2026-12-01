@@ -1177,6 +1177,20 @@ const $bookingsProductSearch = plugins => async ({
   };
 };
 
+// Redis TTL: -2 means the key is missing, -1 means it has no expiry.
+const readCatalogCacheLifetime = async ({ appKey, key }) => {
+  const none = { ttlSeconds: null, expiresAt: null };
+  try {
+    const ttlSeconds = await cacheTtl({ pluginName: appKey, key });
+    if (ttlSeconds === -2) return { state: 'missing', ...none };
+    if (ttlSeconds === -1) return { state: 'no_expiry', ...none };
+    return { state: 'present', ttlSeconds, expiresAt: Date.now() + ttlSeconds * 1000 };
+  } catch (err) {
+    console.error('Product catalog TTL read failed', { appKey, message: R.propOr(err, 'message', err || {}) });
+    return { state: 'unavailable', ...none };
+  }
+};
+
 const productSyncStatus = plugins => async (req, res, next) => {
   try {
     const { appKey, userId, hint: requestedHint } = req.params;
@@ -1208,6 +1222,7 @@ const productSyncStatus = plugins => async (req, res, next) => {
       status.lastAttempt = { ...status.lastAttempt, status: 'failed',
         reason: 'The refresh was interrupted before completion.' };
     }
+    status.catalogCache = await readCatalogCacheLifetime({ appKey, key });
     return res.json(status);
   } catch (err) {
     return next(err);
