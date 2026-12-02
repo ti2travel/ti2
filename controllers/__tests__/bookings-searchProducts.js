@@ -263,7 +263,11 @@ describe('user: bookings controller - searchProducts', () => {
       expect(travelgatePlugin.searchProducts).not.toHaveBeenCalled();
       expect(await cache.get({ pluginName: testAppName, key })).toEqual(previousCatalog);
       expect(await cache.get({ pluginName: testAppName, key: `${key}:lastUpdated` })).toEqual(previousLastUpdated);
-      expect(await readStatus()).toEqual(previousStatus);
+      // The remaining lifetime counts down between reads, so compare the rest of the status.
+      const { catalogCache: previousLifetime, ...previousRecord } = previousStatus;
+      const { catalogCache: lifetime, ...record } = await readStatus();
+      expect(record).toEqual(previousRecord);
+      expect(lifetime.state).toBe(previousLifetime.state);
       travelgatePlugin.searchProducts.mockResolvedValueOnce({ products: catalog(3) });
       expect(await search({ forceRefresh: true, fullSyncTrigger: 'manual',
         admissionOverrideReason: 'Manual refresh remains available' }))
@@ -391,6 +395,51 @@ describe('user: bookings controller - searchProducts', () => {
       expect(await readStatus()).toMatchObject({ lastSuccess: { productCount: 2 },
         lastAttempt: { status: 'failed', reason: 'The refresh was interrupted before completion.' } });
       expect(travelgatePlugin.searchProducts).not.toHaveBeenCalled();
+    });
+
+    describe('catalog cache lifetime', () => {
+      const thirtyDays = 30 * 24 * 60 * 60;
+
+      it('reports the remaining TTL and expiry of a saved catalog', async () => {
+        const { readStatus } = await prepareCatalog(catalog(1));
+        const before = Date.now();
+        const { catalogCache } = await readStatus();
+        expect(catalogCache.state).toBe('present');
+        expect(catalogCache.ttlSeconds).toBeGreaterThan(thirtyDays - 60);
+        expect(catalogCache.ttlSeconds).toBeLessThanOrEqual(thirtyDays);
+        const ttlMs = catalogCache.ttlSeconds * 1000;
+        expect(catalogCache.expiresAt).toBeGreaterThanOrEqual(before + ttlMs - 1000);
+        expect(catalogCache.expiresAt).toBeLessThanOrEqual(Date.now() + ttlMs + 1000);
+      });
+
+      const unknownLifetime = state => ({ state, ttlSeconds: null, expiresAt: null });
+
+      it('reports a missing catalog', async () => {
+        const { key, readStatus } = await prepareCatalog(catalog(1));
+        await cache.drop({ pluginName: testAppName, key });
+        expect((await readStatus()).catalogCache).toEqual(unknownLifetime('missing'));
+      });
+
+      it('reports a catalog key without an expiry', async () => {
+        const { key, readStatus } = await prepareCatalog(catalog(1));
+        await cache.save({
+          pluginName: testAppName, key, value: { products: catalog(1) }, skipTTL: true,
+        });
+        expect((await readStatus()).catalogCache).toEqual(unknownLifetime('no_expiry'));
+      });
+
+      it('reports an unreadable TTL without failing the status request', async () => {
+        const { readStatus } = await prepareCatalog(catalog(1));
+        const ttlSpy = jest.spyOn(cache.cache, 'ttl')
+          .mockRejectedValueOnce(new Error('Redis unavailable'));
+        try {
+          const status = await readStatus();
+          expect(status.catalogCache).toEqual(unknownLifetime('unavailable'));
+          expect(status.lastSuccess).toMatchObject({ productCount: 1 });
+        } finally {
+          ttlSpy.mockRestore();
+        }
+      });
     });
 
     it('rejects a catalog status request for another company', async () => {

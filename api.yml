@@ -2491,11 +2491,28 @@ paths:
             type: string
       responses:
         200:
-          description: Last catalog commit and latest refresh attempt, when known
+          description: Last catalog commit and latest refresh attempt, when known, and the saved catalog's remaining lifetime
           content:
             application/json:
               schema:
                 type: object
+                properties:
+                  catalogCache:
+                    type: object
+                    description: Remaining lifetime of the saved product catalog, read from its cache expiry
+                    properties:
+                      state:
+                        type: string
+                        enum: [present, missing, no_expiry, unavailable]
+                        description: unavailable means the expiry could not be read
+                      ttlSeconds:
+                        type: integer
+                        nullable: true
+                        description: Seconds until the catalog expires; null unless state is present
+                      expiresAt:
+                        type: integer
+                        nullable: true
+                        description: Expiry time in epoch milliseconds; null unless state is present
   /products/{appKey}/{userId}/{hint}/search:
     post:
       security:
