@@ -9,6 +9,14 @@ const isList = (check, { allowEmpty = false } = {}) => value => Array.isArray(va
   && (allowEmpty || value.length > 0) && value.length <= 50 && value.every(check);
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isLimit = value => Number.isInteger(value) && value > 0 && value <= 200;
+// The version of each target the caller read:
+// { passengers: { id: version }, services: { id: version } }.
+const isVersion = value => isText(value) || (Number.isInteger(value) && value >= 0);
+const isVersionMap = value => isObject(value) && Object.keys(value).length <= 50
+  && Object.keys(value).every(key => isText(key) && isVersion(value[key]));
+const isTargetVersions = value => isObject(value) && Object.keys(value).length > 0
+  && Object.keys(value).every(key => ['passengers', 'services'].includes(key)
+    && isVersionMap(value[key]));
 
 // Provider-neutral booking-edit tools. Each tool has a fixed generic request contract and maps
 // to one plugin method. The plugin owns provider mapping; callers never send provider payloads.
@@ -19,19 +27,35 @@ const TOOLS = {
     fields: { categories: isList(isText, { allowEmpty: true }), query: isText, limit: isLimit },
   },
   // Writes name the booking and the version the caller read; the plugin refuses a stale version.
+  // targetVersions (TC-2338) lets a write run when only other parts of the booking changed.
   update_booking_passengers: {
     method: 'updateBookingPassengers',
-    fields: { bookingId: isId, expectedVersion: isText, actions: isList(isObject) },
+    fields: {
+      bookingId: isId,
+      expectedVersion: isText,
+      actions: isList(isObject),
+      targetVersions: isTargetVersions,
+    },
     required: ['bookingId', 'expectedVersion', 'actions'],
   },
   update_booking_services: {
     method: 'updateBookingServices',
-    fields: { bookingId: isId, expectedVersion: isText, updates: isList(isObject) },
+    fields: {
+      bookingId: isId,
+      expectedVersion: isText,
+      updates: isList(isObject),
+      targetVersions: isTargetVersions,
+    },
     required: ['bookingId', 'expectedVersion', 'updates'],
   },
   remove_booking_services: {
     method: 'removeBookingServices',
-    fields: { bookingId: isId, expectedVersion: isText, serviceIds: isList(isId) },
+    fields: {
+      bookingId: isId,
+      expectedVersion: isText,
+      serviceIds: isList(isId),
+      targetVersions: isTargetVersions,
+    },
     required: ['bookingId', 'expectedVersion', 'serviceIds'],
   },
 };

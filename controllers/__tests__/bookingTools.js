@@ -75,6 +75,26 @@ describe('booking tools route', () => {
     }));
   });
 
+  it('passes the target versions of a write to the plugin (TC-2338)', async () => {
+    plugin.updateBookingPassengers = jest.fn(async () => ({ outcome: 'completed', bookingId: '100' }));
+    const request = {
+      bookingId: '100',
+      expectedVersion: '3',
+      actions: [{ action: 'add', passenger: { firstName: 'John' } }],
+      targetVersions: { passengers: { 11: 'a1b2c3d4e5f6' }, services: { 7: 2 } },
+    };
+
+    const result = await doApiPost({
+      url: url('update_booking_passengers'),
+      token: createUserToken(userId),
+      payload: { request },
+    });
+
+    expect(result.outcome).toBe('completed');
+    expect(plugin.updateBookingPassengers)
+      .toHaveBeenCalledWith(expect.objectContaining({ payload: request }));
+  });
+
   it('rejects a host decision smuggled into a write', async () => {
     plugin.removeBookingServices = jest.fn();
 
@@ -121,6 +141,12 @@ describe('booking tools route', () => {
     ['list_booking_reference_data', { categories: 'consultants' }, 'categories is not valid for list_booking_reference_data'],
     ['remove_booking_services', { bookingId: '100', serviceIds: ['7'] }, 'remove_booking_services needs expectedVersion'],
     ['update_booking_services', { bookingId: '100', expectedVersion: '3', updates: [] }, 'updates is not valid for update_booking_services'],
+    ['remove_booking_services', {
+      bookingId: '100',
+      expectedVersion: '3',
+      serviceIds: ['7'],
+      targetVersions: { bookings: { 100: '3' } },
+    }, 'targetVersions is not valid for remove_booking_services'],
   ])('rejects a %s request that breaks the field types', async (tool, request, message) => {
     const result = await doApiPost({
       url: url(tool),
