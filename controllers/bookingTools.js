@@ -14,9 +14,22 @@ const isLimit = value => Number.isInteger(value) && value > 0 && value <= 200;
 const isVersion = value => isText(value) || (Number.isInteger(value) && value >= 0);
 const isVersionMap = value => isObject(value) && Object.keys(value).length <= 50
   && Object.keys(value).every(key => isText(key) && isVersion(value[key]));
+// booking (TC-2339): the value of each booking field the caller read, for example
+// { consultant: 'ICOM' }. A value may be empty.
+const isFieldValue = value => typeof value === 'string' && value.length <= 200;
+const isFieldMap = value => isObject(value) && Object.keys(value).length <= 20
+  && Object.keys(value).every(key => isText(key) && isFieldValue(value[key]));
 const isTargetVersions = value => isObject(value) && Object.keys(value).length > 0
-  && Object.keys(value).every(key => ['passengers', 'services'].includes(key)
-    && isVersionMap(value[key]));
+  && Object.keys(value).every(key => (key === 'booking'
+    ? isFieldMap(value[key])
+    : ['passengers', 'services'].includes(key) && isVersionMap(value[key])));
+const isBoolean = value => typeof value === 'boolean';
+const isDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+// How the booking system recalculates prices after a date or currency change.
+const PRICING_MODES = ['replaceAll', 'replaceAllButOverrides', 'noPrices'];
+const isPricing = value => isObject(value) && PRICING_MODES.includes(value.mode)
+  && Object.keys(value).every(key => ['mode', 'updateExchangeRates'].includes(key))
+  && (value.updateExchangeRates === undefined || isBoolean(value.updateExchangeRates));
 
 // Provider-neutral booking-edit tools. Each tool has a fixed generic request contract and maps
 // to one plugin method. The plugin owns provider mapping; callers never send provider payloads.
@@ -45,8 +58,35 @@ const TOOLS = {
       expectedVersion: isText,
       updates: isList(isObject),
       targetVersions: isTargetVersions,
+      pricing: isPricing,
     },
     required: ['bookingId', 'expectedVersion', 'updates'],
+  },
+  // Booking details; each changed field is a target (TC-2339).
+  update_booking: {
+    method: 'updateBooking',
+    fields: {
+      bookingId: isId,
+      expectedVersion: isText,
+      changes: isObject,
+      targetVersions: isTargetVersions,
+      pricing: isPricing,
+    },
+    required: ['bookingId', 'expectedVersion', 'changes'],
+  },
+  // A new booking from a past booking; the source does not change (TC-2339).
+  copy_booking: {
+    method: 'copyBooking',
+    fields: {
+      sourceBookingId: isId,
+      name: isText,
+      travelDate: isDate,
+      status: isText,
+      consultant: isText,
+      copyNotes: isBoolean,
+      pricing: isPricing,
+    },
+    required: ['sourceBookingId', 'name'],
   },
   remove_booking_services: {
     method: 'removeBookingServices',

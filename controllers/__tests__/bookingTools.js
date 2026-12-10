@@ -95,6 +95,47 @@ describe('booking tools route', () => {
       .toHaveBeenCalledWith(expect.objectContaining({ payload: request }));
   });
 
+  it('dispatches a booking-details change with the field values read and the pricing choice (TC-2339)', async () => {
+    plugin.updateBooking = jest.fn(async () => ({ outcome: 'completed', bookingId: '100' }));
+    const request = {
+      bookingId: '100',
+      expectedVersion: '3',
+      changes: { currency: 'GBP' },
+      targetVersions: { booking: { currency: 'EUR', consultant: '' } },
+      pricing: { mode: 'replaceAllButOverrides', updateExchangeRates: false },
+    };
+
+    const result = await doApiPost({
+      url: url('update_booking'),
+      token: createUserToken(userId),
+      payload: { request },
+    });
+
+    expect(result.outcome).toBe('completed');
+    expect(plugin.updateBooking)
+      .toHaveBeenCalledWith(expect.objectContaining({ payload: request }));
+  });
+
+  it('dispatches a booking copy with its source and new travel date (TC-2339)', async () => {
+    plugin.copyBooking = jest.fn(async () => ({ outcome: 'completed', bookingCreated: true, bookingId: '101' }));
+    const request = {
+      sourceBookingId: '100',
+      name: 'Smith copy',
+      travelDate: '2027-05-01',
+      copyNotes: true,
+      pricing: { mode: 'replaceAll' },
+    };
+
+    const result = await doApiPost({
+      url: url('copy_booking'),
+      token: createUserToken(userId),
+      payload: { request },
+    });
+
+    expect(result.bookingId).toBe('101');
+    expect(plugin.copyBooking).toHaveBeenCalledWith(expect.objectContaining({ payload: request }));
+  });
+
   it('rejects a host decision smuggled into a write', async () => {
     plugin.removeBookingServices = jest.fn();
 
@@ -147,6 +188,12 @@ describe('booking tools route', () => {
       serviceIds: ['7'],
       targetVersions: { bookings: { 100: '3' } },
     }, 'targetVersions is not valid for remove_booking_services'],
+    ['update_booking_services', {
+      bookingId: '100', expectedVersion: '3', updates: [{ serviceId: '7' }], pricing: { mode: 'cheapest' },
+    }, 'pricing is not valid for update_booking_services'],
+    ['update_booking', { bookingId: '100', expectedVersion: '3', changes: 'GBP' }, 'changes is not valid for update_booking'],
+    ['copy_booking', { sourceBookingId: '100' }, 'copy_booking needs name'],
+    ['copy_booking', { sourceBookingId: '100', name: 'Copy', travelDate: '1 May' }, 'travelDate is not valid for copy_booking'],
   ])('rejects a %s request that breaks the field types', async (tool, request, message) => {
     const result = await doApiPost({
       url: url(tool),
