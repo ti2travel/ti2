@@ -38,6 +38,9 @@ const typeDefs = `
     paxList: [Passenger]
     paxConfigs: [PaxConfig]
     status: String
+    day: Int
+    sequence: Int
+    serviceNotes: String
     puInfo: PuDoInfo
     doInfo: PuDoInfo
   }
@@ -87,6 +90,9 @@ const query = `{
     supplierName
     startDate
     status
+    day
+    sequence
+    serviceNotes
     puInfo {
       date
       time
