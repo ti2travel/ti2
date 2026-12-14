@@ -558,14 +558,15 @@ const changeAppSettings = (userId, change) => sqldb.sequelize.transaction(async 
 
 const createAppSettings = async (req, res, next) => {
   const {
-    body: {
-      settings,
-    },
     params: {
       appKey: integrationId,
       userId,
     },
   } = req;
+  const settings = R.path(['body', 'settings'], req);
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    return res.status(400).json({ message: 'Send a settings object' });
+  }
   try {
     const hasStatusMap = R.has('bookingStatusMap', settings);
     if (hasStatusMap && R.path(['auth', 'subject'], req) !== 'admin') {

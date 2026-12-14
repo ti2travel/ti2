@@ -246,6 +246,14 @@ describe('app', () => {
         bookingStatusMap,
       });
 
+      for (const payload of [{ bookingStatusMap }, {}, { settings: null }, { settings: [] }]) {
+        await doApiPost({ url, token: adminKey, payload, expectStatusCode: 400 });
+      }
+      expect((await doApiGet({ url, token: adminKey })).settings).toEqual({
+        endpoint: settingsOverrideEndpoint,
+        bookingStatusMap,
+      });
+
       await doApiPost({ url, token: userToken, payload: { settings: { onlyInSettings: false } } });
       expect((await doApiGet({ url: `/${otherAppName}/${companyId}/${connection}/token`, token: adminKey })).token)
         .toMatchObject({ bookingStatusMap, onlyInSettings: false });
