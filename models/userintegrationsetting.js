@@ -1,6 +1,7 @@
 const Sequelize = require('sequelize');
 const db = require('./db');
 const { encrypt, decrypt } = require('../lib/security');
+const { readBookingStatusMap } = require('../lib/booking-status');
 
 const UserIntegrationSettings = db.define('UserIntegrationSettings', {
   userId: {
@@ -49,4 +50,18 @@ UserIntegrationSettings.associate = models => {
     as: 'integration',
   });
 };
+
+// The controller and connection cleanup both hold the user row lock.
+UserIntegrationSettings.clearOrdinarySettings = async (where, transaction) => {
+  const row = await UserIntegrationSettings.findOne({ where, transaction });
+  if (!row) return 0;
+  const { bookingStatusMap } = row.settings || {};
+  if (readBookingStatusMap(row, bookingStatusMap)) {
+    await row.update({ settings: { bookingStatusMap } }, { transaction });
+  } else {
+    await row.destroy({ transaction });
+  }
+  return 1;
+};
+
 module.exports = UserIntegrationSettings;

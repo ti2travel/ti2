@@ -427,13 +427,17 @@ components:
           type: string
           required: true
           description: The booking status
+        normalizedStatus:
+          type: string
+          enum: [QUOTE, CONFIRMED, COMPLETED, CANCELLED, INVOICED, OTHER]
+          description: The TI2 booking status mapped by the integration from its source status.
     bookingSearchQueryResults:
       type: object
       additionalProperties: true
+      required: [bookings]
       properties:
         bookings:
-          type: object
-          required: true
+          type: array
           items:
             $ref: '#/components/schemas/bookingDetail'
     bookingDetailsForCancel:
@@ -700,7 +704,7 @@ components:
       properties:
         settings:
           type: object
-          description: an object with the app+user seettings
+          description: Settings for the app and user. To update bookingStatusMap, send that key by itself with TI2 admin authorization.
   parameters:
     CallbackUrl:
       name: callbackUrl

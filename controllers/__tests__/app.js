@@ -24,6 +24,8 @@ describe('app', () => {
   let doApiPost;
   let doApiGet;
   let doApiPut;
+  let doApiDelete;
+  let appSetup;
   let db;
   let plugins;
   let appKey;
@@ -40,7 +42,7 @@ describe('app', () => {
   let encodedKey;
   beforeAll(async () => {
     ({
-      doApiPost, doApiGet, doApiPut, plugins, sqldb: db,
+      doApiPost, doApiGet, doApiPut, doApiDelete, appSetup, plugins, sqldb: db,
     } = await testUtils({
       plugins: [appName, otherAppName],
     }));
@@ -230,6 +232,93 @@ describe('app', () => {
       expect(body.token.onlyInSettings).toBe(true);
       // appKey-only keys still present
       expect(body.token.apiKey).toBe(token.apiKey);
+    });
+
+    it('lets an admin save a shared booking status map and preserves it during a settings update', async () => {
+      const { userId: companyId, hint: connection } = await appSetup({ appName: otherAppName });
+      const url = `/settings/${otherAppName}/${companyId}`;
+      const bookingStatusMap = { X1: 'CONFIRMED', X2: 'CANCELLED' };
+      const userToken = await jwt.sign({ userId: companyId }, jwtSecret);
+      await doApiPost({ url, token: userToken, payload: { settings: { endpoint: settingsOverrideEndpoint } } });
+      await doApiPost({ url, token: adminKey, payload: { settings: { bookingStatusMap } } });
+      expect((await doApiGet({ url, token: adminKey })).settings).toMatchObject({
+        endpoint: settingsOverrideEndpoint,
+        bookingStatusMap,
+      });
+
+      for (const payload of [{ bookingStatusMap }, {}, { settings: null }, { settings: [] }]) {
+        await doApiPost({ url, token: adminKey, payload, expectStatusCode: 400 });
+      }
+      expect((await doApiGet({ url, token: adminKey })).settings).toEqual({
+        endpoint: settingsOverrideEndpoint,
+        bookingStatusMap,
+      });
+
+      await doApiPost({ url, token: userToken, payload: { settings: { onlyInSettings: false } } });
+      expect((await doApiGet({ url: `/${otherAppName}/${companyId}/${connection}/token`, token: adminKey })).token)
+        .toMatchObject({ bookingStatusMap, onlyInSettings: false });
+      const otherHint = 'other-connection';
+      await doApiPost({
+        url: `/${otherAppName}/${companyId}`, token: userToken,
+        payload: { tokenHint: otherHint, token: { endpoint: token.endpoint, bookingStatusMap: { X2: 'QUOTE' } } },
+      });
+      expect((await doApiGet({ url: `/${otherAppName}/${companyId}/${otherHint}/token`, token: adminKey })).token)
+        .toMatchObject({ bookingStatusMap });
+      const otherUserId = chance.guid();
+      await doApiPost({
+        url: `/${otherAppName}/${otherUserId}`, token: adminKey,
+        payload: { tokenHint: otherHint, token: { endpoint: token.endpoint, bookingStatusMap } },
+      });
+      const unsignedSettings = await db.models.UserIntegrationSettings.create({
+        userId: otherUserId, integrationId: otherAppName, settings: { bookingStatusMap },
+      });
+      const otherTokenUrl = `/${otherAppName}/${otherUserId}/${otherHint}/token`;
+      expect((await doApiGet({ url: otherTokenUrl, token: adminKey })).token).not.toHaveProperty('bookingStatusMap');
+      const signedSettings = await db.models.UserIntegrationSettings.findOne({
+        where: { userId: companyId, integrationId: otherAppName },
+      });
+      await unsignedSettings.update({ settings: signedSettings.settings });
+      expect((await doApiGet({ url: otherTokenUrl, token: adminKey })).token).not.toHaveProperty('bookingStatusMap');
+      await doApiPost({ url, token: userToken, payload: { settings: { bookingStatusMap: {} } }, expectStatusCode: 403 });
+      await doApiPost({ url, token: adminKey, payload: { settings: { bookingStatusMap: { X2: 'won' } } }, expectStatusCode: 400 });
+      await doApiDelete({ url, token: userToken });
+      expect((await doApiGet({ url, token: adminKey })).settings).toEqual({ bookingStatusMap });
+    });
+
+    it('uses the same admin map when settings requests use different app ID casing', async () => {
+      const { userId: companyId, hint: connection, newApp } = await appSetup();
+      const url = `/settings/${newApp.name}/${companyId}`;
+      const alternateUrl = `/settings/${newApp.name.toUpperCase()}/${companyId}`;
+      const userToken = await jwt.sign({ userId: companyId }, jwtSecret);
+      const bookingStatusMap = { X1: 'CONFIRMED' };
+      await doApiPost({ url, token: userToken, payload: { settings: { onlyInSettings: true } } });
+      await doApiPost({ url, token: adminKey, payload: { settings: { bookingStatusMap } } });
+      await doApiDelete({ url: alternateUrl, token: userToken });
+      expect((await doApiGet({ url, token: adminKey })).settings).toEqual({ bookingStatusMap });
+
+      const updatedMap = { X1: 'CANCELLED' };
+      await doApiPost({
+        url: alternateUrl, token: adminKey, payload: { settings: { bookingStatusMap: updatedMap } },
+      });
+      expect((await doApiGet({ url: alternateUrl, token: adminKey })).settings)
+        .toEqual({ bookingStatusMap: updatedMap });
+      expect((await doApiGet({ url: `/${newApp.name}/${companyId}/${connection}/token`, token: adminKey })).token)
+        .toMatchObject({ bookingStatusMap: updatedMap });
+    });
+
+    it('preserves the admin map when the company replaces its last connection', async () => {
+      const { userId: companyId, hint: connection, token: credential, newApp } = await appSetup();
+      const appUrl = `/${newApp.name}/${companyId}`;
+      const url = `/settings/${newApp.name}/${companyId}`;
+      const userToken = await jwt.sign({ userId: companyId }, jwtSecret);
+      const bookingStatusMap = { X1: 'CANCELLED' };
+      await doApiPost({ url, token: userToken, payload: { settings: { onlyInSettings: true } } });
+      await doApiPost({ url, token: adminKey, payload: { settings: { bookingStatusMap } } });
+      await doApiDelete({ url: appUrl, token: userToken, payload: { tokenHint: connection } });
+      await doApiPost({ url: appUrl, token: userToken, payload: { tokenHint: 'new', token: credential } });
+      expect((await doApiGet({ url: `${appUrl}/new/token`, token: adminKey })).token)
+        .toMatchObject({ bookingStatusMap });
+      expect((await doApiGet({ url, token: adminKey })).settings).toEqual({ bookingStatusMap });
     });
   });
 });

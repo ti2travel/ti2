@@ -114,6 +114,27 @@ describe('user: bookings controller', () => {
       expect(plugins[0].searchItineraries.mock.calls[0][0].token).toEqual(token);
     });
 
+    it('uses the saved company map when searching any connection for the app', async () => {
+      const companyId = chance.guid();
+      const url = `/settings/${appKey}/${companyId}`;
+      const bookingStatusMap = { X1: 'CANCELLED' };
+      await doApiPost({ url, token: adminKey, payload: { settings: { bookingStatusMap } } });
+      for (const hint of ['one', 'two']) {
+        await doApiPost({
+          url: `/${appKey}/${companyId}`, token: adminKey,
+          payload: { tokenHint: hint, token },
+        });
+        plugins[0].searchItineraries.mockImplementationOnce(async ({ token: saved }) => ({
+          bookings: [{ bookingId: 'sample', normalizedStatus: saved.bookingStatusMap.X1 }],
+        }));
+        const result = await doApiPost({
+          url: `/bookings/${appKey}/${companyId}/${hint}/search`, token: adminKey,
+          payload: { bookingId: 'sample', bookingStatusMap: { X1: 'QUOTE' } },
+        });
+        expect(result.bookings).toEqual([{ bookingId: 'sample', normalizedStatus: 'CANCELLED' }]);
+      }
+    });
+
     it('holds a supplier-cache writer while an itinerary search can save booking statuses', async () => {
       const hint = 'testingToken';
       let writerActiveDuringSearch = false;
