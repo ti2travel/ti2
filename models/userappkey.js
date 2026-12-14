@@ -110,7 +110,7 @@ const UserAppKey = db.define('UserAppKey', {
 
 /** Merge order: appKey base, then settings (so updated UserIntegrationSettings are used), then configuration. */
 UserAppKey.mergeTokenPayload = (appKey, settings, configuration) => {
-  const base = appKey ? removeEmptyAttributes(appKey) : {};
+  const base = appKey ? R.omit(['bookingStatusMap'], removeEmptyAttributes(appKey)) : {};
   const settingsObj = settings || {};
   const configPart = configuration != null ? { configuration } : {};
   return {
