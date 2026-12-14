@@ -96,7 +96,7 @@ const UserAppKey = db.define('UserAppKey', {
       const where = { userId: this.getDataValue('userId'), integrationId: this.getDataValue('integrationId') };
       const row = await sqldb.UserIntegrationSettings.findOne({ where });
       const { bookingStatusMap: storedStatusMap, ...settings } = (row && row.settings) || {};
-      const bookingStatusMap = readBookingStatusMap(where, storedStatusMap);
+      const bookingStatusMap = row && readBookingStatusMap(row, storedStatusMap);
       return UserAppKey.mergeTokenPayload(
         appKey,
         { ...settings, ...(bookingStatusMap && { bookingStatusMap }) },

@@ -56,7 +56,7 @@ UserIntegrationSettings.clearOrdinarySettings = async (where, transaction) => {
   const row = await UserIntegrationSettings.findOne({ where, transaction });
   if (!row) return 0;
   const { bookingStatusMap } = row.settings || {};
-  if (readBookingStatusMap(where, bookingStatusMap)) {
+  if (readBookingStatusMap(row, bookingStatusMap)) {
     await row.update({ settings: { bookingStatusMap } }, { transaction });
   } else {
     await row.destroy({ transaction });

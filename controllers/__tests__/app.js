@@ -285,6 +285,27 @@ describe('app', () => {
       expect((await doApiGet({ url, token: adminKey })).settings).toEqual({ bookingStatusMap });
     });
 
+    it('uses the same admin map when settings requests use different app ID casing', async () => {
+      const { userId: companyId, hint: connection, newApp } = await appSetup();
+      const url = `/settings/${newApp.name}/${companyId}`;
+      const alternateUrl = `/settings/${newApp.name.toUpperCase()}/${companyId}`;
+      const userToken = await jwt.sign({ userId: companyId }, jwtSecret);
+      const bookingStatusMap = { X1: 'CONFIRMED' };
+      await doApiPost({ url, token: userToken, payload: { settings: { onlyInSettings: true } } });
+      await doApiPost({ url, token: adminKey, payload: { settings: { bookingStatusMap } } });
+      await doApiDelete({ url: alternateUrl, token: userToken });
+      expect((await doApiGet({ url, token: adminKey })).settings).toEqual({ bookingStatusMap });
+
+      const updatedMap = { X1: 'CANCELLED' };
+      await doApiPost({
+        url: alternateUrl, token: adminKey, payload: { settings: { bookingStatusMap: updatedMap } },
+      });
+      expect((await doApiGet({ url: alternateUrl, token: adminKey })).settings)
+        .toEqual({ bookingStatusMap: updatedMap });
+      expect((await doApiGet({ url: `/${newApp.name}/${companyId}/${connection}/token`, token: adminKey })).token)
+        .toMatchObject({ bookingStatusMap: updatedMap });
+    });
+
     it('preserves the admin map when the company replaces its last connection', async () => {
       const { userId: companyId, hint: connection, token: credential, newApp } = await appSetup();
       const appUrl = `/${newApp.name}/${companyId}`;

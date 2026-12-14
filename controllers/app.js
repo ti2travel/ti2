@@ -582,7 +582,7 @@ const createAppSettings = async (req, res, next) => {
       const saved = row ? row.settings : {};
       const nextSettings = hasStatusMap ? {
         ...saved,
-        bookingStatusMap: signBookingStatusMap(where, settings.bookingStatusMap),
+        bookingStatusMap: signBookingStatusMap(row || where, settings.bookingStatusMap),
       }
         : { ...settings, ...R.pick(['bookingStatusMap'], saved) };
       if (row) {
@@ -633,7 +633,7 @@ const getAppSettings = async (req, res, next) => {
   }
   const { bookingStatusMap: storedStatusMap, ...settings } = userIntegrationSettings.settings || {};
   if (R.path(['auth', 'subject'], req) === 'admin') {
-    const bookingStatusMap = readBookingStatusMap({ userId, integrationId }, storedStatusMap);
+    const bookingStatusMap = readBookingStatusMap(userIntegrationSettings, storedStatusMap);
     if (bookingStatusMap) settings.bookingStatusMap = bookingStatusMap;
   }
   return res.json({ settings });
