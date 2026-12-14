@@ -12,7 +12,7 @@ const R = require('ramda');
 const integrationLifecycle = require('../services/integrationLifecycle');
 const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
 const { isSessionValidationPost } = require('../lib/request-body-summary');
-const { isBookingStatusMap } = require('../lib/booking-status');
+const { isBookingStatusMap, readBookingStatusMap, signBookingStatusMap } = require('../lib/booking-status');
 
 // Load OpenAPI schema
 let openApiSchema = null;
@@ -550,12 +550,10 @@ const getJobStatus = async (req, res, next) => {
   }
 };
 
-const changeAppSettings = ({ userId, integrationId }, change) => sqldb.sequelize.transaction(async transaction => {
+const changeAppSettings = (userId, change) => sqldb.sequelize.transaction(async transaction => {
   const user = await sqldb.User.findOne({ where: { userId }, transaction, lock: transaction.LOCK.UPDATE });
   if (!user) throw Object.assign(new Error('User does not exist'), { status: 404 });
-  const where = { userId, integrationId };
-  const row = await sqldb.UserIntegrationSettings.findOne({ where, transaction });
-  await change(row, transaction);
+  return change(transaction);
 });
 
 const createAppSettings = async (req, res, next) => {
@@ -577,9 +575,14 @@ const createAppSettings = async (req, res, next) => {
       return res.status(400).json({ message: 'Send the booking status map by itself with valid status values' });
     }
     await sqldb.User.findOrCreate({ where: { userId }, defaults: { userId } });
-    await changeAppSettings({ userId, integrationId }, async (row, transaction) => {
+    const where = { userId, integrationId };
+    await changeAppSettings(userId, async transaction => {
+      const row = await sqldb.UserIntegrationSettings.findOne({ where, transaction });
       const saved = row ? row.settings : {};
-      const nextSettings = hasStatusMap ? { ...saved, bookingStatusMap: settings.bookingStatusMap }
+      const nextSettings = hasStatusMap ? {
+        ...saved,
+        bookingStatusMap: signBookingStatusMap(where, settings.bookingStatusMap),
+      }
         : { ...settings, ...R.pick(['bookingStatusMap'], saved) };
       if (row) {
         await row.update({ settings: nextSettings }, { transaction });
@@ -602,12 +605,9 @@ const deleteAppSettings = async (req, res, next) => {
     },
   } = req;
   try {
-    await changeAppSettings({ userId, integrationId }, async (row, transaction) => {
-      if (!row) throw Object.assign(new Error('Settings not found'), { status: 404 });
-      const statusSettings = R.pick(['bookingStatusMap'], row.settings);
-      if (R.isEmpty(statusSettings)) await row.destroy({ transaction });
-      else await row.update({ settings: statusSettings }, { transaction });
-    });
+    const count = await changeAppSettings(userId, transaction =>
+      sqldb.UserIntegrationSettings.clearOrdinarySettings({ userId, integrationId }, transaction));
+    if (count === 0) return next({ status: 404, message: 'Settings not found' });
     return res.json({ success: true });
   } catch (err) {
     return next(err);
@@ -630,8 +630,11 @@ const getAppSettings = async (req, res, next) => {
   if (!userIntegrationSettings) {
     return res.json({ settings: {} });
   }
-  const saved = userIntegrationSettings.settings;
-  const settings = R.path(['auth', 'subject'], req) === 'admin' ? saved : R.omit(['bookingStatusMap'], saved);
+  const { bookingStatusMap: storedStatusMap, ...settings } = userIntegrationSettings.settings || {};
+  if (R.path(['auth', 'subject'], req) === 'admin') {
+    const bookingStatusMap = readBookingStatusMap({ userId, integrationId }, storedStatusMap);
+    if (bookingStatusMap) settings.bookingStatusMap = bookingStatusMap;
+  }
   return res.json({ settings });
 };
 

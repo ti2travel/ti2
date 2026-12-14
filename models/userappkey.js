@@ -3,6 +3,7 @@ const R = require('ramda');
 const jwt = require('jsonwebtoken');
 const { encrypt, decrypt } = require('../lib/security');
 const buildCorruptedTokenError = require('../lib/corrupted-token-error');
+const { readBookingStatusMap } = require('../lib/booking-status');
 const db = require('./db');
 
 const removeEmptyAttributes = obj => R.reject(R.anyPass([R.isEmpty, R.isNil]))(obj);
@@ -92,12 +93,13 @@ const UserAppKey = db.define('UserAppKey', {
       }
 
       const sqldb = require('./index');
-      const userIntegrationSettings = await sqldb.UserIntegrationSettings.findOne({
-        where: { userId: this.getDataValue('userId'), integrationId: this.getDataValue('integrationId') },
-      });
+      const where = { userId: this.getDataValue('userId'), integrationId: this.getDataValue('integrationId') };
+      const row = await sqldb.UserIntegrationSettings.findOne({ where });
+      const { bookingStatusMap: storedStatusMap, ...settings } = (row && row.settings) || {};
+      const bookingStatusMap = readBookingStatusMap(where, storedStatusMap);
       return UserAppKey.mergeTokenPayload(
         appKey,
-        R.pathOr({}, ['settings'], userIntegrationSettings),
+        { ...settings, ...(bookingStatusMap && { bookingStatusMap }) },
         this.getDataValue('configuration'),
       );
     },
