@@ -15,8 +15,14 @@ const {
 const assertCanonicalProductSearchResult = require('../lib/assertProductCatalog');
 const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
 const { UserAppKey } = require('../models/index');
-const { addJob } = require('../worker/queue');
-const { isRemovalPending } = require('../services/integrationLifecycle');
+const {
+  defaultProductSearchTtrSeconds,
+  isSessionFailure,
+  oneDayProductSearchTtrSeconds,
+  requestOrganicCatalogRefresh,
+  resolveProductSearchTtrSeconds,
+  setOrganicRefreshRetryWindow,
+} = require('../lib/organicCatalogRefresh');
 const { typeDefs: productTypeDefs, query: productQuery } = require('./graphql-schemas/product');
 const { typeDefs: availTypeDefs, query: availQuery } = require('./graphql-schemas/availability');
 const { typeDefs: bookingTypeDefs, query: bookingQuery } = require('./graphql-schemas/booking');
@@ -54,19 +60,6 @@ const productSearchLockPollMs = getPositiveIntegerEnv('PRODUCT_SEARCH_LOCK_POLL_
 const productSearchRefreshOutcomeTtlSeconds = 60;
 const emptyProductSearchCacheTtlSeconds = 60;
 const productSearchCacheTtlSeconds = 30 * 24 * 60 * 60;
-// Wait after an organic refresh attempt: short after a session failure, so a
-// consultant who signs in again can retry; long after other failures.
-const organicRefreshRetrySeconds = 6 * 60 * 60;
-const organicRefreshSessionRetrySeconds = 15 * 60;
-const organicRefreshExpiryMarginSeconds = 7 * 24 * 60 * 60;
-const oneDayProductSearchTtrSeconds = 60 * 60 * 24;
-const defaultProductSearchTtrSeconds = oneDayProductSearchTtrSeconds * 7;
-
-const resolveProductSearchTtrSeconds = (token = {}, app = {}) => {
-  const configured = token.ttlForProducts
-    || R.path(['cacheSettings', 'bookingsProductSearch', 'ttr'], app);
-  return configured == null ? defaultProductSearchTtrSeconds : configured;
-};
 const productSearchOperationId = 'bookingsProductSearch';
 const productSearchCacheDecisionEvent = 'bookingsProductSearch:cache:decision';
 const legacyProductSearchCacheEvents = {
@@ -177,79 +170,6 @@ const createLockRenewal = ({ app, key, value, ttl, onDecision }) => {
       await inFlightRenewal;
     },
   };
-};
-
-const hasSessionCredentials = credentials => {
-  const cookies = R.path(['cookies'], credentials);
-  return Array.isArray(cookies) && cookies.length > 0;
-};
-
-const organicRefreshRetryKey = cacheKey => `${cacheKey}:organic-refresh`;
-
-const isSessionFailure = err => Boolean(err) && (
-  ['externalSessionRequired', 'externalSessionInvalid'].includes(err.code)
-  || [401, 428].includes(R.path(['response', 'status'], err) || err.status)
-);
-
-// A session failure retries soon, after the consultant signs in again.
-const setOrganicRefreshRetryWindow = ({ app, cacheKey, sessionFailure }) => app.cache.save({
-  key: organicRefreshRetryKey(cacheKey),
-  value: { retryAfterFailureAt: Date.now() },
-  ttl: sessionFailure ? organicRefreshSessionRetrySeconds : organicRefreshRetrySeconds,
-});
-
-// Queues a full catalog refresh when a TourPlan NX search carries a live browser
-// session and the catalog is due (ADR 0011). The refresh runs as the same API job
-// a manual background refresh uses, so it keeps the refresh lock, versioned save
-// and sync status. The search does not wait for this, and it never fails it.
-const requestOrganicCatalogRefresh = async ({
-  app, appKey, userId, hint, token, requestId, headers, credentials, cacheKey, isStale,
-}) => {
-  const logFailure = (step, err) => console.error(
-    `[organic-refresh][requestId: ${requestId}] ${appKey} ${step} failed: ${R.propOr(err, 'message', err || {})}`,
-  );
-  try {
-    if (!isStale) {
-      // A catalog close to expiry is due even when its TTR is longer than its lifetime.
-      const secondsLeft = await cacheTtl({ pluginName: appKey, key: cacheKey });
-      if (secondsLeft < 0 || secondsLeft > organicRefreshExpiryMarginSeconds) return;
-    }
-    // Checked before the claim, so a search during removal does not use up the window.
-    if (await isRemovalPending({ userId, integrationId: appKey, hint })) return;
-    // Claimed before the session check, so concurrent searches make one request.
-    const claimed = await app.cache.saveIfNotExists({
-      key: organicRefreshRetryKey(cacheKey),
-      value: { requestedAt: Date.now() },
-      ttl: organicRefreshRetrySeconds,
-    });
-    if (!claimed) return;
-    const sessionValid = await app.validateToken({
-      axios: createCredentialClient(app, requestId),
-      token,
-      payload: { sessionRequired: true, credentials },
-      userId,
-      hint,
-      requestId,
-    });
-    if (!sessionValid) {
-      await setOrganicRefreshRetryWindow({ app, cacheKey, sessionFailure: true });
-      return;
-    }
-    await addJob({
-      type: 'api',
-      method: 'POST',
-      url: `/products/${encodeURIComponent(appKey)}/${encodeURIComponent(userId)}/${encodeURIComponent(hint)}/search`,
-      headers: { authorization: R.prop('authorization', headers) },
-      payload: { forceRefresh: true, fullSyncTrigger: 'organic' },
-    });
-  } catch (err) {
-    logFailure('refresh request', err);
-    // Other failures keep the 6-hour window claimed above.
-    if (isSessionFailure(err)) {
-      await setOrganicRefreshRetryWindow({ app, cacheKey, sessionFailure: true })
-        .catch(retryErr => logFailure('retry window update', retryErr));
-    }
-  }
 };
 
 const createProductSearchUnavailableError = () => {
@@ -1143,22 +1063,17 @@ const $bookingsProductSearch = plugins => async ({
       // The scheduler owns routine catalog refreshes. TourPlan NX refreshes need a
       // live browser session, so a search that brings one may queue a refresh.
       const { credentials } = originalRequestBody;
-      if (appKey === 'tourplannx' && hasSessionCredentials(credentials)
-        && R.prop('scheduledProductSyncEnabled', configuration) === true
-        && R.path(['capabilities', 'weeklyProductCatalogSync'], app) === true) {
-        requestOrganicCatalogRefresh({
-          app,
-          appKey,
-          userId,
-          hint,
-          token,
-          requestId,
-          headers,
-          credentials,
-          cacheKey,
-          isStale: isEffectivelyStale,
-        }).catch(err => console.error(`[organic-refresh][requestId: ${requestId}] ${appKey}`, err));
-      }
+      requestOrganicCatalogRefresh({
+        app,
+        appKey,
+        userId,
+        hint,
+        token,
+        configuration,
+        requestId,
+        headers,
+        credentials,
+      }).catch(err => console.error(`[organic-refresh][requestId: ${requestId}] ${appKey}`, err));
       if (!isEffectivelyStale) {
         return returnCachedResults('cache_hit', { reason: 'freshCache' });
       }

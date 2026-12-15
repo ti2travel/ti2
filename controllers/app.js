@@ -12,6 +12,7 @@ const R = require('ramda');
 const integrationLifecycle = require('../services/integrationLifecycle');
 const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
 const { isSessionValidationPost } = require('../lib/request-body-summary');
+const { requestOrganicCatalogRefresh } = require('../lib/organicCatalogRefresh');
 
 // Load OpenAPI schema
 let openApiSchema = null;
@@ -397,10 +398,30 @@ const validateAppToken = plugins => async (req, res, next) => {
       axios: isSessionValidationPost(req) ? createCredentialClient(app, req.requestId) : axios,
       token,
       payload: req.body,
-      userId,
-      hint,
+      userId: appKey === 'tourplannx' ? userAppKeys.userId : userId,
+      hint: appKey === 'tourplannx' ? userAppKeys.hint : hint,
       requestId: req.requestId,
     });
+    if (appKey === 'tourplannx' && valid === true && req.body.sessionRequired === true) {
+      const refreshToken = jwt.sign({ userId: userAppKeys.userId }, jwtSecret, { expiresIn: '1h' });
+      requestOrganicCatalogRefresh({
+        app,
+        appKey,
+        userId: userAppKeys.userId,
+        hint: userAppKeys.hint,
+        token,
+        configuration: userAppKeys.configuration,
+        requestId: req.requestId,
+        headers: { authorization: `Bearer ${refreshToken}` },
+        credentials: req.body.credentials,
+        sessionValidated: true,
+      }).catch(err => {
+        console.error(
+          '[organic-refresh] session validation refresh failed',
+          R.pathOr('unknown', ['message'], err),
+        );
+      });
+    }
     return res.json({ valid });
   } catch (err) {
     return next(isSessionValidationPost(req)

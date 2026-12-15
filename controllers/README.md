@@ -32,7 +32,7 @@ The `$bookingsProductSearch` function in `controllers/bookings.js` implements a 
         *   This is the catalog refresh owner. The system fetches fresh data from the plugin.
         *   Ti2 rejects the request unless the host declared `weeklyProductCatalogSync: true` for the plugin. Manual audit reasons may override timing admission, but not catalog-completeness eligibility.
         *   An omitted `fullSyncTrigger` is treated as `manual`, and manual refreshes require a non-blank `admissionOverrideReason`. Weekly scheduler requests must explicitly send `fullSyncTrigger: scheduled`.
-        *   Every force refresh (scheduled, manual or organic) is a full-catalog request and rejects `searchInput`, `optionId`, `productId`, `productName`, and `lastUpdatedFrom` selectors. `searchInput: "*"` is unscoped. Session `credentials` and `scheduledProductSyncEnabled` are control fields, not selectors; credentials are forwarded to the plugin. Ti2 sends forced organic refreshes itself (Condition 4).
+        *   Every force refresh (scheduled, manual or organic) is a full-catalog request and rejects `searchInput`, `optionId`, `productId`, `productName`, and `lastUpdatedFrom` selectors. `searchInput: "*"` is unscoped. Session `credentials` and `scheduledProductSyncEnabled` are control fields, not selectors; credentials are forwarded to the plugin. Ti2 sends forced organic refreshes itself from qualifying product searches (Condition 4) or successful NX session validation.
         *   The `fetchFromPluginAndCache` helper function is invoked. This function:
             *   Sets the `pluginExecutionLockKey` before calling the plugin to prevent other concurrent direct calls.
             *   Calls the plugin's product search method.
@@ -53,6 +53,19 @@ The `$bookingsProductSearch` function in `controllers/bookings.js` implements a 
         *   Cache miss still fetches from the plugin so search can return products.
         *   It calls `fetchFromPluginAndCache` (which sets `pluginExecutionLockKey`, calls the plugin, caches results, and drops the lock) to get initial data.
         *   The (potentially filtered) results are returned to the client.
+
+## NX session validation and catalog recovery
+
+Successful NX `POST /{app}/{userId}/validate` with `sessionRequired: true` and
+browser cookies also requests an organic refresh for a missing, partial, stale,
+or nearly expired catalog. It uses the same sync opt-out, removal check, lock,
+and retry window as the search trigger. Admission reads TTL and small sync
+metadata rather than the catalog payload. The exact selected credential row
+supplies the company and hint. Validation does not wait for admission, and
+queue failure does not fail a successful login. The job uses a short-lived
+company-scoped user token and the saved NX read session; it carries no cookies.
+Configuration-only validation does not start a refresh. Cache-only lookups
+continue to return without starting one.
 
 ## Catalog sync status (`productSyncStatus`)
 
