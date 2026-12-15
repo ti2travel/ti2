@@ -12,6 +12,7 @@ const R = require('ramda');
 const integrationLifecycle = require('../services/integrationLifecycle');
 const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
 const { isSessionValidationPost } = require('../lib/request-body-summary');
+const { requestOrganicCatalogRefresh } = require('../lib/organicCatalogRefresh');
 
 // Load OpenAPI schema
 let openApiSchema = null;
@@ -398,9 +399,23 @@ const validateAppToken = plugins => async (req, res, next) => {
       token,
       payload: req.body,
       userId,
-      hint,
+      hint: appKey === 'tourplannx' ? userAppKeys.hint : hint,
       requestId: req.requestId,
     });
+    if (valid === true && req.body.sessionRequired === true) {
+      requestOrganicCatalogRefresh({
+        app,
+        appKey,
+        userId,
+        hint: userAppKeys.hint,
+        token,
+        configuration: userAppKeys.configuration,
+        requestId: req.requestId,
+        headers: req.headers,
+        credentials: req.body.credentials,
+        sessionValidated: true,
+      });
+    }
     return res.json({ valid });
   } catch (err) {
     return next(isSessionValidationPost(req)

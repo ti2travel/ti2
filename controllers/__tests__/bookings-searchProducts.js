@@ -2360,6 +2360,13 @@ describe('Organic catalog refresh with a live session', () => {
     token: organicToken,
     payload,
   });
+  const validateSession = (payload = {}) => globalDoApiPost({
+    url: `/${organicApp}/${organicUserId}/validate`,
+    token: organicToken,
+    payload: {
+      tokenHint: organicHint, sessionRequired: true, credentials, ...payload,
+    },
+  });
   // Without a refresh to wait for, gives a background refresh request time to finish.
   const settle = () => global.sleep(150);
   const waitFor = async check => {
@@ -2414,6 +2421,142 @@ describe('Organic catalog refresh with a live session', () => {
       .map(suffix => cache.drop({ pluginName: organicApp, key: `${key}${suffix}` })));
     await setupIntegration();
     addJob.mockClear();
+  });
+
+  it('recovers a missing catalog after successful NX session validation', async () => {
+    const validation = await validateSession();
+    await waitFor(() => addJob.mock.calls.length > 0);
+
+    expect(validation).toEqual({ valid: true });
+    expect(addJob).toHaveBeenCalledTimes(1);
+    const [job] = addJob.mock.calls[0];
+    expect(job.url).toBe(`/products/${organicApp}/${organicUserId}/${organicHint}/search`);
+    expect(job.payload).toEqual({ forceRefresh: true, fullSyncTrigger: 'organic' });
+    expect(JSON.stringify(job)).not.toContain('browser-cookie');
+
+    organicPlugin.searchProducts.mockResolvedValueOnce({ products: cachedProducts });
+    await globalDoApiPost({ url: job.url, token: organicToken, payload: job.payload });
+    const status = await globalUtils.doApiGet({
+      url: `/products/${organicApp}/${organicUserId}/${organicHint}/sync-status`,
+      token: organicToken,
+    });
+    expect(status.lastAttempt).toEqual(expect.objectContaining({
+      status: 'succeeded', trigger: 'organic',
+    }));
+    expect(status.catalogCache.state).toBe('present');
+  });
+
+  it('does not treat configuration validation as a validated NX session', async () => {
+    const validation = await globalDoApiPost({
+      url: `/${organicApp}/${organicUserId}/validate`,
+      token: organicToken,
+      payload: { tokenHint: organicHint, credentials },
+    });
+    await settle();
+
+    expect(validation).toEqual({ valid: true });
+    expect(addJob).not.toHaveBeenCalled();
+  });
+
+  describe('session validation refresh admission', () => {
+    it('shares one stale-catalog refresh across concurrent validations and searches', async () => {
+      await populateStaleCache();
+
+      const results = await Promise.all([
+        validateSession(), validateSession(), search({ credentials }),
+      ]);
+      await waitFor(() => addJob.mock.calls.length > 0);
+      await settle();
+
+      expect(results.slice(0, 2)).toEqual([{ valid: true }, { valid: true }]);
+      expect(results[2].products).toEqual(cachedProducts);
+      expect(addJob).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a fresh catalog alone after session validation', async () => {
+      await setupIntegration({ ttlForProducts: 3600 });
+      organicPlugin.searchProducts.mockResolvedValueOnce({ products: cachedProducts });
+      await search();
+      addJob.mockClear();
+
+      expect(await validateSession()).toEqual({ valid: true });
+      await settle();
+      expect(addJob).not.toHaveBeenCalled();
+    });
+
+    it('does not refresh a missing catalog after invalid session validation', async () => {
+      organicPlugin.validateToken.mockResolvedValue(false);
+
+      expect(await validateSession()).toEqual({ valid: false });
+      await settle();
+      expect(addJob).not.toHaveBeenCalled();
+    });
+
+    it('respects disabled weekly sync during session validation', async () => {
+      await setupIntegration({ configuration: { scheduledProductSyncEnabled: false } });
+      addJob.mockClear();
+
+      expect(await validateSession()).toEqual({ valid: true });
+      await settle();
+      expect(addJob).not.toHaveBeenCalled();
+    });
+
+    it('does not start another refresh while a catalog refresh holds the lock', async () => {
+      await cache.save({
+        pluginName: organicApp,
+        key: `${organicCacheKey()}:lock`,
+        value: 'active-refresh',
+        ttl: 120,
+      });
+
+      expect(await validateSession()).toEqual({ valid: true });
+      await settle();
+      expect(addJob).not.toHaveBeenCalled();
+    });
+
+    it('does not refresh an integration being removed after session validation', async () => {
+      const scope = { userId: organicUserId, integrationId: organicApp, hint: organicHint };
+      await IntegrationLifecycle.upsert({
+        ...scope,
+        status: 'failed',
+        requestId: 'session-removal',
+        requestedAt: new Date(),
+      });
+      try {
+        expect(await validateSession()).toEqual({ valid: true });
+        await settle();
+        expect(addJob).not.toHaveBeenCalled();
+      } finally {
+        await IntegrationLifecycle.destroy({ where: scope });
+      }
+    });
+
+    it('returns successful validation without waiting for a failed refresh queue', async () => {
+      let rejectQueue;
+      addJob.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        rejectQueue = reject;
+      }));
+
+      expect(await validateSession()).toEqual({ valid: true });
+      await waitFor(() => Boolean(rejectQueue));
+      rejectQueue(new Error('refresh queue unavailable'));
+      await settle();
+      expect(await validateSession()).toEqual({ valid: true });
+      await settle();
+      expect(addJob).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the selected credential row hint when validation omits the hint', async () => {
+      expect(await validateSession({ tokenHint: undefined })).toEqual({ valid: true });
+      await waitFor(() => addJob.mock.calls.length > 0);
+
+      expect(addJob).toHaveBeenCalledTimes(1);
+      expect(addJob.mock.calls[0][0].url)
+        .toBe(`/products/${organicApp}/${organicUserId}/${organicHint}/search`);
+      expect(organicPlugin.validateToken).toHaveBeenCalledWith(expect.objectContaining({
+        userId: organicUserId, hint: organicHint,
+      }));
+    });
   });
 
   it('queues one organic catalog refresh for a stale catalog and returns the cached products', async () => {
