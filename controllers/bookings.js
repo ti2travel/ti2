@@ -15,7 +15,6 @@ const {
 const assertCanonicalProductSearchResult = require('../lib/assertProductCatalog');
 const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
 const { UserAppKey } = require('../models/index');
-const { addJob } = require('../worker/queue');
 const {
   defaultProductSearchTtrSeconds,
   isSessionFailure,

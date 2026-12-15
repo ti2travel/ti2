@@ -398,22 +398,28 @@ const validateAppToken = plugins => async (req, res, next) => {
       axios: isSessionValidationPost(req) ? createCredentialClient(app, req.requestId) : axios,
       token,
       payload: req.body,
-      userId,
+      userId: appKey === 'tourplannx' ? userAppKeys.userId : userId,
       hint: appKey === 'tourplannx' ? userAppKeys.hint : hint,
       requestId: req.requestId,
     });
-    if (valid === true && req.body.sessionRequired === true) {
+    if (appKey === 'tourplannx' && valid === true && req.body.sessionRequired === true) {
+      const refreshToken = jwt.sign({ userId: userAppKeys.userId }, jwtSecret, { expiresIn: '1h' });
       requestOrganicCatalogRefresh({
         app,
         appKey,
-        userId,
+        userId: userAppKeys.userId,
         hint: userAppKeys.hint,
         token,
         configuration: userAppKeys.configuration,
         requestId: req.requestId,
-        headers: req.headers,
+        headers: { authorization: `Bearer ${refreshToken}` },
         credentials: req.body.credentials,
         sessionValidated: true,
+      }).catch(err => {
+        console.error(
+          '[organic-refresh] session validation refresh failed',
+          R.pathOr('unknown', ['message'], err),
+        );
       });
     }
     return res.json({ valid });

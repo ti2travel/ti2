@@ -2429,13 +2429,16 @@ describe('Organic catalog refresh with a live session', () => {
 
     expect(validation).toEqual({ valid: true });
     expect(addJob).toHaveBeenCalledTimes(1);
+    expect(organicPlugin.validateToken).toHaveBeenCalledTimes(1);
     const [job] = addJob.mock.calls[0];
     expect(job.url).toBe(`/products/${organicApp}/${organicUserId}/${organicHint}/search`);
     expect(job.payload).toEqual({ forceRefresh: true, fullSyncTrigger: 'organic' });
     expect(JSON.stringify(job)).not.toContain('browser-cookie');
 
     organicPlugin.searchProducts.mockResolvedValueOnce({ products: cachedProducts });
-    await globalDoApiPost({ url: job.url, token: organicToken, payload: job.payload });
+    await globalDoApiPost({
+      url: job.url, token: job.headers.authorization.replace(/^Bearer /, ''), payload: job.payload,
+    });
     const status = await globalUtils.doApiGet({
       url: `/products/${organicApp}/${organicUserId}/${organicHint}/sync-status`,
       token: organicToken,
@@ -2459,6 +2462,92 @@ describe('Organic catalog refresh with a live session', () => {
   });
 
   describe('session validation refresh admission', () => {
+    it('refreshes a stale catalog from validation without a concurrent product search', async () => {
+      await populateStaleCache();
+
+      expect(await validateSession()).toEqual({ valid: true });
+      await waitFor(() => addJob.mock.calls.length > 0);
+
+      expect(addJob).toHaveBeenCalledTimes(1);
+      expect(organicPlugin.searchProducts).not.toHaveBeenCalled();
+      expect(organicPlugin.validateToken).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes a catalog within seven days of expiry after session validation', async () => {
+      await setupIntegration({ ttlForProducts: 40 * 24 * 60 * 60 });
+      organicPlugin.searchProducts.mockResolvedValueOnce({ products: cachedProducts });
+      await search();
+      await cache.cache.expire(`${organicApp}:${organicCacheKey()}`, 6 * 24 * 60 * 60);
+      addJob.mockClear();
+
+      expect(await validateSession()).toEqual({ valid: true });
+      await waitFor(() => addJob.mock.calls.length > 0);
+      expect(addJob).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not request recovery from validation without browser cookies', async () => {
+      expect(await validateSession({ credentials: { cookies: [] } })).toEqual({ valid: true });
+      await settle();
+      expect(addJob).not.toHaveBeenCalled();
+    });
+
+    it('retries a fresh partial catalog when a full catalog has not been saved', async () => {
+      await setupIntegration({ ttlForProducts: 3600 });
+      organicPlugin.searchProducts.mockResolvedValueOnce({
+        products: cachedProducts, catalogPartial: true,
+      });
+      await search();
+      addJob.mockClear();
+      const status = await globalUtils.doApiGet({
+        url: `/products/${organicApp}/${organicUserId}/${organicHint}/sync-status`,
+        token: organicToken,
+      });
+      expect(status.lastSaved.partial).toBe(true);
+
+      expect(await validateSession()).toEqual({ valid: true });
+      await waitFor(() => addJob.mock.calls.length > 0);
+      expect(addJob).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses stored NX company and hint spelling after an admin validation lookup', async () => {
+      expect(await globalDoApiPost({
+        url: `/${organicApp}/${organicUserId.toUpperCase()}/validate`,
+        token: process.env.adminKey,
+        payload: { tokenHint: organicHint.toUpperCase(), sessionRequired: true, credentials },
+      })).toEqual({ valid: true });
+      await waitFor(() => addJob.mock.calls.length > 0);
+
+      expect(organicPlugin.validateToken).toHaveBeenCalledWith(expect.objectContaining({
+        userId: organicUserId, hint: organicHint,
+      }));
+      expect(addJob.mock.calls[0][0].url)
+        .toBe(`/products/${organicApp}/${organicUserId}/${organicHint}/search`);
+    });
+
+    it('queues executable recovery when session validation uses an integration app key', async () => {
+      const { value: appToken } = await globalDoApiPost({
+        url: '/app',
+        token: process.env.adminKey,
+        payload: { name: organicApp, packageName: 'test-nx', adminEmail: 'test@example.test' },
+      });
+      addJob.mockClear();
+      expect(await globalDoApiPost({
+        url: `/${organicApp}/${organicUserId}/validate`,
+        token: appToken,
+        payload: { tokenHint: organicHint, sessionRequired: true, credentials },
+      })).toEqual({ valid: true });
+      await waitFor(() => addJob.mock.calls.length > 0);
+      const [job] = addJob.mock.calls[0];
+      organicPlugin.searchProducts.mockResolvedValueOnce({ products: cachedProducts });
+
+      const result = await globalDoApiPost({
+        url: job.url,
+        token: job.headers.authorization.replace(/^Bearer /, ''),
+        payload: job.payload,
+      });
+      expect(result.cacheUpdated).toBe(true);
+    });
+
     it('shares one stale-catalog refresh across concurrent validations and searches', async () => {
       await populateStaleCache();
 

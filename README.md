@@ -138,9 +138,10 @@ Session cookies are never put in the job.
 
 Successful NX session validation through `POST /{app}/{userId}/validate`, with
 `sessionRequired: true` and browser `credentials`, also requests an organic
-refresh when the full catalog is missing or due. The selected credential row's
-hint scopes the refresh. This lets cache-only Agent searches recover through the
-separate session-validation flow without changing cache-only lookup semantics.
+refresh when the full catalog is missing, partial, or due. The selected credential
+row's company and hint scope the refresh. This lets cache-only Agent searches
+recover through the separate session-validation flow without changing cache-only
+lookup semantics.
 Validation returns without waiting for refresh admission or queueing. The same
 sync setting, removal check, refresh lock, and retry window apply to both entry
 points. Configuration-only validation does not start a refresh.
