@@ -75,7 +75,7 @@ describe('booking tools route', () => {
     }));
   });
 
-  it('passes the target versions of a write to the plugin (TC-2338)', async () => {
+  it('passes the target versions of a write to the plugin', async () => {
     plugin.updateBookingPassengers = jest.fn(async () => ({ outcome: 'completed', bookingId: '100' }));
     const request = {
       bookingId: '100',
@@ -95,7 +95,7 @@ describe('booking tools route', () => {
       .toHaveBeenCalledWith(expect.objectContaining({ payload: request }));
   });
 
-  it('dispatches a booking-details change with the field values read and the pricing choice (TC-2339)', async () => {
+  it('dispatches a booking-details change with the field values read and the pricing choice', async () => {
     plugin.updateBooking = jest.fn(async () => ({ outcome: 'completed', bookingId: '100' }));
     const request = {
       bookingId: '100',
@@ -116,7 +116,7 @@ describe('booking tools route', () => {
       .toHaveBeenCalledWith(expect.objectContaining({ payload: request }));
   });
 
-  it('dispatches a booking copy with its source and new travel date (TC-2339)', async () => {
+  it('dispatches a booking copy with its source and new travel date', async () => {
     plugin.copyBooking = jest.fn(async () => ({ outcome: 'completed', bookingCreated: true, bookingId: '101' }));
     const request = {
       sourceBookingId: '100',

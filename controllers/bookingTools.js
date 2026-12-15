@@ -14,8 +14,8 @@ const isLimit = value => Number.isInteger(value) && value > 0 && value <= 200;
 const isVersion = value => isText(value) || (Number.isInteger(value) && value >= 0);
 const isVersionMap = value => isObject(value) && Object.keys(value).length <= 50
   && Object.keys(value).every(key => isText(key) && isVersion(value[key]));
-// booking (TC-2339): the value of each booking field the caller read, for example
-// { consultant: 'ICOM' }. A value may be empty.
+// booking: the value of each booking field the caller read, for example
+// { consultant: 'EXAMPLE' }. A value may be empty.
 const isFieldValue = value => typeof value === 'string' && value.length <= 200;
 const isFieldMap = value => isObject(value) && Object.keys(value).length <= 20
   && Object.keys(value).every(key => isText(key) && isFieldValue(value[key]));
@@ -40,7 +40,7 @@ const TOOLS = {
     fields: { categories: isList(isText, { allowEmpty: true }), query: isText, limit: isLimit },
   },
   // Writes name the booking and the version the caller read; the plugin refuses a stale version.
-  // targetVersions (TC-2338) lets a write run when only other parts of the booking changed.
+  // targetVersions lets a write run when only other parts of the booking changed.
   update_booking_passengers: {
     method: 'updateBookingPassengers',
     fields: {
@@ -62,7 +62,7 @@ const TOOLS = {
     },
     required: ['bookingId', 'expectedVersion', 'updates'],
   },
-  // Booking details; each changed field is a target (TC-2339).
+  // Booking details; each changed field is a target.
   update_booking: {
     method: 'updateBooking',
     fields: {
@@ -74,7 +74,7 @@ const TOOLS = {
     },
     required: ['bookingId', 'expectedVersion', 'changes'],
   },
-  // A new booking from a past booking; the source does not change (TC-2339).
+  // A new booking from a past booking; the source does not change.
   copy_booking: {
     method: 'copyBooking',
     fields: {
@@ -169,4 +169,3 @@ const bookingTool = plugins => async (req, res, next) => {
 };
 
 module.exports = plugins => ({ bookingTool: bookingTool(plugins) });
-module.exports.TOOLS = TOOLS;
