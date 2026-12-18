@@ -444,10 +444,7 @@ const cleanupCredentialAndSettings = ({ userId, integrationId, hint }) => (
       transaction,
     });
     const settings = remainingHints === 0
-      ? await sqldb.UserIntegrationSettings.destroy({
-        where: { userId, integrationId },
-        transaction,
-      })
+      ? await sqldb.UserIntegrationSettings.clearOrdinarySettings({ userId, integrationId }, transaction)
       : 0;
     return { credentials, settings };
   })

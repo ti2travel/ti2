@@ -24,7 +24,7 @@ jest.mock('../../models', () => ({
     destroy: jest.fn(),
     findOne: jest.fn(),
   },
-  UserIntegrationSettings: { destroy: jest.fn() },
+  UserIntegrationSettings: { clearOrdinarySettings: jest.fn() },
   CronJobs: { findAll: jest.fn() },
   IntegrationLifecycle: {
     create: jest.fn(),
@@ -105,7 +105,7 @@ describe('integrationLifecycle', () => {
     sqldb.UserAppKey.destroy.mockResolvedValue(1);
     sqldb.UserAppKey.findOne.mockResolvedValue({ id: 1 });
     sqldb.UserAppKey.count.mockResolvedValue(0);
-    sqldb.UserIntegrationSettings.destroy.mockResolvedValue(1);
+    sqldb.UserIntegrationSettings.clearOrdinarySettings.mockResolvedValue(1);
     sqldb.CronJobs.findAll.mockResolvedValue([]);
     sqldb.IntegrationLifecycle.update.mockResolvedValue([1]);
     axios.post.mockResolvedValue({ data: { status: 'deleted' } });
@@ -266,9 +266,9 @@ describe('integrationLifecycle', () => {
         hint: 'Desk A',
       },
     }));
-    expect(sqldb.UserIntegrationSettings.destroy).toHaveBeenCalledWith(expect.objectContaining({
-      where: { userId: 'company-a', integrationId: 'tourplan' },
-    }));
+    expect(sqldb.UserIntegrationSettings.clearOrdinarySettings).toHaveBeenCalledWith(
+      { userId: 'company-a', integrationId: 'tourplan' }, expect.any(Object),
+    );
     expect(axios.post).toHaveBeenCalledWith(
       'http://filematch.test/productSync/integration-lifecycle',
       {
@@ -666,7 +666,7 @@ describe('integrationLifecycle', () => {
       requestedBy: 'user-a',
     });
 
-    expect(sqldb.UserIntegrationSettings.destroy).not.toHaveBeenCalled();
+    expect(sqldb.UserIntegrationSettings.clearOrdinarySettings).not.toHaveBeenCalled();
   });
 
   it('removes Tourplan NX supplier caches before destroying the credential', async () => {
