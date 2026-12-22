@@ -1,4 +1,5 @@
 const { UserAppKey } = require('../models');
+const { redactCredentialError, stripUntrustedSessionFlags } = require('../lib/credential-request');
 
 const tourplanRequestTimeout = () => {
   const configured = Number(process.env.TOURPLAN_REQUEST_TIMEOUT_MS);
@@ -13,7 +14,7 @@ const invoiceAxios = pluginAxios => config => pluginAxios({
 
 const pluginPayload = body => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
-  const payload = { ...body };
+  const payload = { ...stripUntrustedSessionFlags(body) };
   delete payload.backgroundJob;
   delete payload.callbackUrl;
   return payload;
@@ -22,17 +23,13 @@ const pluginPayload = body => {
 // Axios errors keep the posted body on `config`. Replace them before they reach the logger.
 const clientError = error => {
   if (!error || typeof error !== 'object' || !error.isAxiosError) return error;
-  const status = Number(error.response && error.response.status);
+  const redacted = redactCredentialError(error, 'Tourplan NX invoice request failed');
   const upstreamMessage = error.response && error.response.data
     && error.response.data.errorMessage;
-  const safe = new Error(
-    typeof upstreamMessage === 'string' && upstreamMessage
-      ? upstreamMessage
-      : 'Tourplan NX invoice request failed',
-  );
-  if (Number.isInteger(status) && status >= 400 && status <= 599) safe.status = status;
-  else safe.status = error.code === 'ECONNABORTED' ? 504 : 502;
-  return safe;
+  if (typeof upstreamMessage === 'string' && upstreamMessage && redacted.code !== 'nxMaxUsersExceeded' && redacted.code !== 'nxPermissionDenied') {
+    redacted.message = upstreamMessage;
+  }
+  return redacted;
 };
 
 const invoiceOperation = (plugins, method, unavailableMessage) => async (req, res, next) => {

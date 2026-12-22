@@ -1,7 +1,7 @@
 const assert = require('assert');
 
 const { UserAppKey } = require('../models/index');
-const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
+const { createCredentialClient, redactCredentialError, stripUntrustedSessionFlags } = require('../lib/credential-request');
 
 const queryAllotment = plugins => async (req, res, next) => {
   const {
@@ -30,7 +30,7 @@ const queryAllotment = plugins => async (req, res, next) => {
       axios: req.method === 'POST'
         ? createCredentialClient(app, req.requestId) : axios,
       token,
-      payload: req.method === 'POST' ? req.body : query,
+      payload: req.method === 'POST' ? stripUntrustedSessionFlags(req.body) : query,
       userId,
       hint,
       requestId: req.requestId,

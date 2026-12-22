@@ -439,11 +439,16 @@ module.exports = async ({
       if (res.headersSent) {
         return next(err);
       }
+      const { SAFE_ERROR_CODES } = require('./lib/credential-request');
+      const safeCode = err && typeof err === 'object' && SAFE_ERROR_CODES.has(err.code)
+        ? err.code : null;
       return res.status((() => {
         if (!isNumber(err.status)) return 500;
         return Number(err.status);
       })()).send({
         message: typeof err === 'string' ? err : (R.path(['response', 'data', 'errorMessage'], err) || err.message || 'Internal Error'),
+        ...(safeCode && { code: safeCode }),
+        ...(safeCode && req.requestId && { requestId: req.requestId }),
       });
     });
   });
