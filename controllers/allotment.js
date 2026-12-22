@@ -1,7 +1,12 @@
 const assert = require('assert');
 
 const { UserAppKey } = require('../models/index');
-const { createCredentialClient, redactCredentialError, stripUntrustedSessionFlags } = require('../lib/credential-request');
+const {
+  callerContext,
+  createCredentialClient,
+  redactCredentialError,
+  usesCredentialClient,
+} = require('../lib/credential-request');
 
 const queryAllotment = plugins => async (req, res, next) => {
   const {
@@ -13,6 +18,7 @@ const queryAllotment = plugins => async (req, res, next) => {
     },
     query,
   } = req;
+  let useCredentialClient = req.method === 'POST';
   try {
     const app = plugins.find(({ name }) => name === appKey);
     assert(app, `could not find the app ${appKey}`);
@@ -26,21 +32,20 @@ const queryAllotment = plugins => async (req, res, next) => {
     assert(userAppKeys, 'could not find the app key');
     const token = await userAppKeys.token;
     assert(app.queryAllotment, 'could not find the allotment method');
+    useCredentialClient = useCredentialClient || usesCredentialClient(app);
     const results = await app.queryAllotment({
-      axios: req.method === 'POST' || appKey === 'tourplannx'
-        ? createCredentialClient(app, req.requestId) : axios,
+      axios: useCredentialClient ? createCredentialClient(app, req.requestId) : axios,
       token,
-      payload: req.method === 'POST'
-        ? stripUntrustedSessionFlags(req.body)
-        : stripUntrustedSessionFlags(query),
+      payload: req.method === 'POST' ? req.body : query,
       userId,
       hint,
       requestId: req.requestId,
+      caller: callerContext(req),
     });
     return res.json(results);
   } catch (err) {
-    return next(req.method === 'POST' || appKey === 'tourplannx'
-      ? redactCredentialError(err, 'Allotment request failed', { provider: appKey }) : err);
+    return next(useCredentialClient
+      ? redactCredentialError(err, 'Allotment request failed') : err);
   }
 };
 

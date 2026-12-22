@@ -5,7 +5,6 @@ const { queue, saveResult } = require('./queue');
 const bookingsControllerFactory = require('../controllers/bookings');
 const mainAxios = require('axios'); // Generic axios instance for direct calls
 const { configureAxiosSSL } = require('../lib/sslConfig');
-const { stripUntrustedSessionFlagsDeep } = require('../lib/credential-request');
 const { startAfterProductSync } = require('../services/tourplanSyncMetadata');
 
 // Configure SSL for the main axios instance
@@ -164,8 +163,11 @@ const worker = ({ plugins: pluginsParam }) => { // pluginsParam are instantiated
           // jobDataPayload is job.data.payload
           // jobDataMethod is job.data.method (for generic plugin calls)
 
-          // Check for our specific controller-level background task (never reachable from external jobRun)
-          if (data.source !== 'jobRun' && jobDataPayload && jobDataPayload.methodName === '$bookingsProductSearchInternal') {
+          // Check for our specific controller-level background task.
+          // A jobRun request can never reach it.
+          if (data.source !== 'jobRun'
+            && jobDataPayload
+            && jobDataPayload.methodName === '$bookingsProductSearchInternal') {
             jobLog(`Processing via bookingsCtrl.$bookingsProductSearchInternal`);
             
             const controllerArgs = jobDataPayload.args;
@@ -217,9 +219,9 @@ const worker = ({ plugins: pluginsParam }) => { // pluginsParam are instantiated
               throw new Error(`Method ${jobDataMethod} is not an allowed plugin job on ${pluginName} for job ${jobId}.`);
             }
 
-            // Execute the plugin method with untrusted session flags removed
+            // Execute the plugin method
             const pluginMethodResult = await thePlugin[jobDataMethod]({
-              ...(stripUntrustedSessionFlagsDeep(jobDataPayload) || {}), // Spread sanitized job.data.payload
+              ...(jobDataPayload || {}), // Spread job.data.payload (e.g., contains inner 'payload' and 'userId')
               token: data.token,         // Pass job.data.token
               plugins: currentJobPlugins,
               typeDefsAndQueries: bookingsControllerFactory.typeDefsAndQueries, // As per existing pattern

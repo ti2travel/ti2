@@ -1,6 +1,6 @@
 const R = require('ramda');
 const { UserAppKey } = require('../models');
-const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
+const { callerContext, createCredentialClient, redactCredentialError } = require('../lib/credential-request');
 
 // Field types of the generic contract. The plugin validates the content of each item.
 const isText = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 200;
@@ -160,11 +160,12 @@ const bookingTool = plugins => async (req, res, next) => {
       userId,
       hint,
       requestId: req.requestId,
+      caller: callerContext(req),
       payload: { ...request, ...(credentials && { credentials }) },
     });
     return res.json(result);
   } catch (error) {
-    return next(redactCredentialError(error, 'Booking system request failed', { provider: appKey }));
+    return next(redactCredentialError(error, 'Booking system request failed'));
   }
 };
 

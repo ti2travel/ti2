@@ -10,12 +10,7 @@ const yaml = require('js-yaml');
 const bb = require('bluebird');
 const R = require('ramda');
 const integrationLifecycle = require('../services/integrationLifecycle');
-const {
-  createCredentialClient,
-  redactCredentialError,
-  stripUntrustedSessionFlags,
-  stripUntrustedSessionFlagsDeep,
-} = require('../lib/credential-request');
+const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
 const { isSessionValidationPost, containsCredentials } = require('../lib/request-body-summary');
 const { requestOrganicCatalogRefresh } = require('../lib/organicCatalogRefresh');
 const { isBookingStatusMap, readBookingStatusMap, signBookingStatusMap } = require('../lib/booking-status');
@@ -403,7 +398,7 @@ const validateAppToken = plugins => async (req, res, next) => {
     const valid = await app.validateToken({
       axios: isSessionValidationPost(req) ? createCredentialClient(app, req.requestId) : axios,
       token,
-      payload: stripUntrustedSessionFlags(req.body),
+      payload: req.body,
       userId: appKey === 'tourplannx' ? userAppKeys.userId : userId,
       hint: appKey === 'tourplannx' ? userAppKeys.hint : hint,
       requestId: req.requestId,
@@ -431,7 +426,7 @@ const validateAppToken = plugins => async (req, res, next) => {
     return res.json({ valid });
   } catch (err) {
     return next(isSessionValidationPost(req)
-      ? redactCredentialError(err, 'Session validation request failed', { provider: appKey }) : err);
+      ? redactCredentialError(err, 'Session validation request failed') : err);
   }
 };
 
@@ -547,7 +542,7 @@ const isDeclaredPluginJobMethod = (plugin, method) => (
 const runAppJob = plugins => async (req, res, next) => {
   const {
     body: {
-      payload: rawPayload,
+      payload,
       jobParams,
     },
     params: {
@@ -557,10 +552,9 @@ const runAppJob = plugins => async (req, res, next) => {
     },
   } = req;
   try {
-    if (containsCredentials(rawPayload)) {
+    if (containsCredentials(payload)) {
       return res.status(400).json({ message: 'Job payloads must not contain credentials' });
     }
-    const payload = stripUntrustedSessionFlagsDeep(rawPayload);
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       return res.status(400).json({ message: 'Invalid job payload' });
     }
@@ -570,7 +564,7 @@ const runAppJob = plugins => async (req, res, next) => {
         && Object.prototype.hasOwnProperty.call(payload.payload, 'methodName'))) {
       return res.status(403).json({ message: 'Job type override is not allowed' });
     }
-    const method = payload.method;
+    const { method } = payload;
     const plugin = Array.isArray(plugins)
       ? plugins.find(item => item && item.name === pluginName)
       : null;

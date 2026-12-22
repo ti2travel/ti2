@@ -215,7 +215,7 @@ describe('worker: Plugin job handling', () => {
         type: 'plugin',
         pluginName: mockPluginName,
         method: 'searchItineraries',
-        payload: { allowCachedSession: true },
+        payload: {},
         token: {},
         inTesting: true,
       },

@@ -1,5 +1,5 @@
 const { UserAppKey } = require('../models');
-const { redactCredentialError, stripUntrustedSessionFlags } = require('../lib/credential-request');
+const { isSafePluginError, redactCredentialError } = require('../lib/credential-request');
 
 const tourplanRequestTimeout = () => {
   const configured = Number(process.env.TOURPLAN_REQUEST_TIMEOUT_MS);
@@ -14,29 +14,28 @@ const invoiceAxios = pluginAxios => config => pluginAxios({
 
 const pluginPayload = body => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
-  const payload = { ...stripUntrustedSessionFlags(body) };
+  const payload = { ...body };
   delete payload.backgroundJob;
   delete payload.callbackUrl;
   return payload;
 };
 
 // Axios errors keep the posted body on `config`. Replace them before they reach the logger.
+// Upstream text is shown only for client errors; server errors can carry provider internals.
 const clientError = error => {
-  if (!error || typeof error !== 'object') return error;
-  const redacted = redactCredentialError(error, 'Tourplan NX invoice request failed', { provider: 'tourplannx' });
-  if (!error.isAxiosError) return redacted;
-  const upstreamStatus = Number(error.response && error.response.status);
+  if (isSafePluginError(error)) return redactCredentialError(error);
+  if (!error || typeof error !== 'object' || !error.isAxiosError) return error;
+  const status = Number(error.response && error.response.status);
   const upstreamMessage = error.response && error.response.data
     && error.response.data.errorMessage;
-  if (typeof upstreamMessage === 'string'
-    && upstreamMessage
-    && Number.isInteger(upstreamStatus)
-    && upstreamStatus >= 400
-    && upstreamStatus < 500
-    && !redacted.code) {
-    redacted.message = upstreamMessage;
-  }
-  return redacted;
+  const safe = new Error(
+    typeof upstreamMessage === 'string' && upstreamMessage && status >= 400 && status < 500
+      ? upstreamMessage
+      : 'Tourplan NX invoice request failed',
+  );
+  if (Number.isInteger(status) && status >= 400 && status <= 599) safe.status = status;
+  else safe.status = error.code === 'ECONNABORTED' ? 504 : 502;
+  return safe;
 };
 
 const invoiceOperation = (plugins, method, unavailableMessage) => async (req, res, next) => {

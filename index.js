@@ -46,7 +46,7 @@ const { Integration } = require('./models');
 const cache = require('./cache');
 const getErrorMessage = require('./lib/get-error-message.js');
 const summarizeRequestBody = require('./lib/request-body-summary');
-const { SAFE_ERROR_CODES, stripUntrustedSessionFlagsDeep } = require('./lib/credential-request');
+const { isSafePluginError } = require('./lib/credential-request');
 
 // src : https://github.com/ramda/ramda/issues/3137#issuecomment-1016012904
 const rebuild = fn => obj =>
@@ -227,12 +227,6 @@ module.exports = async ({
       };
     };
     app.use(async (req, res, next) => {
-      if (req.body && typeof req.body === 'object') {
-        req.body = stripUntrustedSessionFlagsDeep(req.body);
-      }
-      if (req.query && typeof req.query === 'object') {
-        req.query = stripUntrustedSessionFlagsDeep(req.query);
-      }
       const startHrTime = process.hrtime();
       const body = composeBodyFromReq(req);
       req.requestBody = R.clone(body);
@@ -384,18 +378,20 @@ module.exports = async ({
           value => R.pathOr(false, ['cacheInMiddleware'], value),
           pluginCacheSettings,
         );
-        const cachingOperations = [
+        // A plugin can opt out of a default cached operation with cacheInMiddleware: false,
+        // for example when the result depends on the caller's own session.
+        const pluginCacheOptOuts = R.keys(R.pickBy(
+          value => R.path(['cacheInMiddleware'], value) === false,
+          pluginCacheSettings,
+        ));
+        const cachingOperations = R.without(pluginCacheOptOuts, [
           ...cacheSettings['*'],
           ...(currentPlugin ? R.keys(filteredPluginCacheSettings) : []),
-        ];
+        ]);
         const body = req.requestBody;
-        const isTourplanNxUserScopedCacheable = body.params
-          && body.params.appKey === 'tourplannx'
-          && (body.operationId === 'getCreateBookingFields' || body.operationId === 'getAffiliateAgents');
         if (!summarizeRequestBody.isAgentPost(req)
             && !summarizeRequestBody.isSessionValidationPost(req)
             && !summarizeRequestBody.hasCredentials(req)
-            && !isTourplanNxUserScopedCacheable
             && cachingOperations.indexOf(body.operationId) > -1) {
           const cacheBody = R.omit(['requestId', 'date'], body);
           const cacheKey = hash(cacheBody);
@@ -452,18 +448,20 @@ module.exports = async ({
       if (res.headersSent) {
         return next(err);
       }
-      const safeCode = err && typeof err === 'object' && SAFE_ERROR_CODES.has(err.code)
-        ? err.code : null;
+      // A plugin error with safeMessage returns only that message, its code and the requestId.
+      const safeError = isSafePluginError(err);
+      const safeCode = safeError && typeof err.code === 'string' && err.code ? err.code : null;
       return res.status((() => {
         if (!isNumber(err.status)) return 500;
         return Number(err.status);
       })()).send({
-        message: typeof err === 'string'
-          ? err
-          : (safeCode ? (err.message || 'Internal Error')
-            : (R.path(['response', 'data', 'errorMessage'], err) || err.message || 'Internal Error')),
+        message: (() => {
+          if (typeof err === 'string') return err;
+          if (safeError) return err.safeMessage;
+          return R.path(['response', 'data', 'errorMessage'], err) || err.message || 'Internal Error';
+        })(),
         ...(safeCode && { code: safeCode }),
-        ...(safeCode && req.requestId && { requestId: req.requestId }),
+        ...(safeError && req.requestId && { requestId: req.requestId }),
       });
     });
   });
