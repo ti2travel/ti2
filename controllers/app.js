@@ -16,7 +16,7 @@ const {
   stripUntrustedSessionFlags,
   stripUntrustedSessionFlagsDeep,
 } = require('../lib/credential-request');
-const { isSessionValidationPost } = require('../lib/request-body-summary');
+const { isSessionValidationPost, containsCredentials } = require('../lib/request-body-summary');
 const { requestOrganicCatalogRefresh } = require('../lib/organicCatalogRefresh');
 const { isBookingStatusMap, readBookingStatusMap, signBookingStatusMap } = require('../lib/booking-status');
 
@@ -557,17 +557,37 @@ const runAppJob = plugins => async (req, res, next) => {
     },
   } = req;
   try {
+    if (containsCredentials(rawPayload)) {
+      return res.status(400).json({ message: 'Job payloads must not contain credentials' });
+    }
     const payload = stripUntrustedSessionFlagsDeep(rawPayload);
-    const method = payload && payload.method;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return res.status(400).json({ message: 'Invalid job payload' });
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, 'type')
+      || Object.prototype.hasOwnProperty.call(payload, 'methodName')
+      || (payload.payload && typeof payload.payload === 'object'
+        && Object.prototype.hasOwnProperty.call(payload.payload, 'methodName'))) {
+      return res.status(403).json({ message: 'Job type override is not allowed' });
+    }
+    const method = payload.method;
     const plugin = Array.isArray(plugins)
       ? plugins.find(item => item && item.name === pluginName)
       : null;
-    if (typeof method !== 'string' || !method || method.startsWith('_')
-      || (plugin && !isDeclaredPluginJobMethod(plugin, method))) {
+    if (!plugin) {
+      return res.status(404).json({ message: 'Plugin not found' });
+    }
+    if (!isDeclaredPluginJobMethod(plugin, method)) {
       return res.status(403).json({ message: 'Job method is not allowed' });
     }
+    const innerPayload = payload.payload && typeof payload.payload === 'object'
+      ? payload.payload
+      : undefined;
     const bullJobId = await addJob({
-      ...payload,
+      type: 'plugin',
+      source: 'jobRun',
+      method,
+      ...(innerPayload ? { payload: innerPayload } : {}),
       pluginName,
       hint,
       userId,

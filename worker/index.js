@@ -164,8 +164,8 @@ const worker = ({ plugins: pluginsParam }) => { // pluginsParam are instantiated
           // jobDataPayload is job.data.payload
           // jobDataMethod is job.data.method (for generic plugin calls)
 
-          // Check for our specific controller-level background task
-          if (jobDataPayload && jobDataPayload.methodName === '$bookingsProductSearchInternal') {
+          // Check for our specific controller-level background task (never reachable from external jobRun)
+          if (data.source !== 'jobRun' && jobDataPayload && jobDataPayload.methodName === '$bookingsProductSearchInternal') {
             jobLog(`Processing via bookingsCtrl.$bookingsProductSearchInternal`);
             
             const controllerArgs = jobDataPayload.args;

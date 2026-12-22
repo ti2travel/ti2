@@ -263,7 +263,7 @@ describe('background session gating and safe error diagnostics', () => {
         err.config = { headers: { Cookie: 'TPT=secret-avail-cookie' } };
         err.response = {
           status: 500,
-          data: { Detail: 'Field AgentCode: AgentCode (SMA004) is not a value found raw-secret-marker' },
+          data: { Detail: 'Field AgentCode: AgentCode (AGT001) is not a value found raw-secret-marker' },
         };
         throw err;
       });
@@ -278,7 +278,7 @@ describe('background session gating and safe error diagnostics', () => {
 
       expect(res.status).toBe(500);
       expect(res.body.code).toBe('nxAgentRejected');
-      expect(res.body.message).toBe('AgentCode (SMA004) is not a value found in the FullAgent code table');
+      expect(res.body.message).toBe('AgentCode (AGT001) is not a value found in the FullAgent code table');
       expect(JSON.stringify(res.body)).not.toContain('secret-avail-cookie');
       expect(JSON.stringify(res.body)).not.toContain('raw-secret-marker');
     });
@@ -306,7 +306,7 @@ describe('background session gating and safe error diagnostics', () => {
       expect(JSON.stringify(res.body)).not.toContain('secret-leak-marker');
     });
 
-    it('rejects undeclared or internal methods on jobRun so company JWT callers cannot bypass session gating', async () => {
+    it('rejects undeclared, internal, unknown-plugin, or type-override jobRun calls', async () => {
       const searchRes = await request(app)
         .post(`/${appName}/${userId}/${hint}/jobRun`)
         .set('Authorization', `Bearer ${createUserToken(userId)}`)
@@ -328,6 +328,52 @@ describe('background session gating and safe error diagnostics', () => {
           },
         });
       expect(internalRes.status).toBe(403);
+
+      const unknownPluginRes = await request(app)
+        .post(`/unknown-app/${userId}/${hint}/jobRun`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({
+          payload: {
+            method: 'dailyReport',
+          },
+        });
+      expect(unknownPluginRes.status).toBe(404);
+
+      const overrideMethodNameRes = await request(app)
+        .post(`/${appName}/${userId}/${hint}/jobRun`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({
+          payload: {
+            method: 'dailyReport',
+            payload: {
+              methodName: '$bookingsProductSearchInternal',
+              args: { appKey: appName, userId, hint, payload: { forceRefresh: true } },
+            },
+          },
+        });
+      expect(overrideMethodNameRes.status).toBe(403);
+
+      const overrideTypeRes = await request(app)
+        .post(`/${appName}/${userId}/${hint}/jobRun`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({
+          payload: {
+            type: 'api',
+            method: 'dailyReport',
+          },
+        });
+      expect(overrideTypeRes.status).toBe(403);
+
+      const credJobRes = await request(app)
+        .post(`/${appName}/${userId}/${hint}/jobRun`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({
+          payload: {
+            method: 'dailyReport',
+            payload: { credentials: { cookies: [{ name: 'TPT', value: 'secret' }] } },
+          },
+        });
+      expect(credJobRes.status).toBe(400);
     });
   });
 });
