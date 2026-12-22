@@ -164,7 +164,7 @@ const bookingTool = plugins => async (req, res, next) => {
     });
     return res.json(result);
   } catch (error) {
-    return next(redactCredentialError(error, 'Booking system request failed'));
+    return next(redactCredentialError(error, 'Booking system request failed', { provider: appKey }));
   }
 };
 

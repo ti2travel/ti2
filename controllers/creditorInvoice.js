@@ -22,11 +22,18 @@ const pluginPayload = body => {
 
 // Axios errors keep the posted body on `config`. Replace them before they reach the logger.
 const clientError = error => {
-  if (!error || typeof error !== 'object' || !error.isAxiosError) return error;
-  const redacted = redactCredentialError(error, 'Tourplan NX invoice request failed');
+  if (!error || typeof error !== 'object') return error;
+  const redacted = redactCredentialError(error, 'Tourplan NX invoice request failed', { provider: 'tourplannx' });
+  if (!error.isAxiosError) return redacted;
+  const upstreamStatus = Number(error.response && error.response.status);
   const upstreamMessage = error.response && error.response.data
     && error.response.data.errorMessage;
-  if (typeof upstreamMessage === 'string' && upstreamMessage && redacted.code !== 'nxMaxUsersExceeded' && redacted.code !== 'nxPermissionDenied') {
+  if (typeof upstreamMessage === 'string'
+    && upstreamMessage
+    && Number.isInteger(upstreamStatus)
+    && upstreamStatus >= 400
+    && upstreamStatus < 500
+    && !redacted.code) {
     redacted.message = upstreamMessage;
   }
   return redacted;

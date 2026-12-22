@@ -144,24 +144,190 @@ describe('background session gating and safe error diagnostics', () => {
       expect(JSON.stringify(res.body)).not.toContain('private-cookie');
     });
 
-    it('strips allowCachedSession on availability, createBooking, and affiliate agent routes', async () => {
+    it('strips allowCachedSession on availability, createBooking, cancel, confirm, allotment GET, validate, and affiliate agent routes', async () => {
       plugin.searchAvailability = jest.fn(async () => ({ availability: [] }));
+      plugin.createBooking = jest.fn(async () => ({ bookingId: 'BK-99' }));
+      plugin.cancelBooking = jest.fn(async () => ({ cancelled: true }));
+      plugin.confirmBooking = jest.fn(async () => ({ confirmed: true }));
+      plugin.queryAllotment = jest.fn(async () => ({ allotment: [] }));
+      plugin.validateToken = jest.fn(async () => true);
       plugin.getAffiliateAgents = jest.fn(async () => ({ agents: [] }));
 
       await request(app)
         .post(`/bookings/${appName}/${userId}/${hint}/availability`)
         .set('Authorization', `Bearer ${createUserToken(userId)}`)
-        .send({ optionId: 'OPT-1', allowCachedSession: true })
+        .send({ optionId: 'OPT-1', allowCachedSession: true, sessionSource: 'background' })
+        .expect(200);
+
+      await request(app)
+        .post(`/bookings/${appName}/${userId}/${hint}/booking`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({ optionId: 'OPT-1', allowCachedSession: true, sessionSource: 'background' })
+        .expect(200);
+
+      await request(app)
+        .post(`/bookings/${appName}/${userId}/${hint}/cancel`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({ bookingId: 'BK-99', allowCachedSession: true, sessionSource: 'background' })
+        .expect(200);
+
+      await request(app)
+        .post(`/bookings/${appName}/${userId}/${hint}/confirm`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({ bookingId: 'BK-99', allowCachedSession: true, sessionSource: 'background' })
+        .expect(200);
+
+      await request(app)
+        .get(`/allotment/${appName}/${hint}/${userId}`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .query({ optionId: 'OPT-1', allowCachedSession: 'true', sessionSource: 'background' })
+        .expect(200);
+
+      await request(app)
+        .post(`/${appName}/${userId}/validate`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({ sessionRequired: true, allowCachedSession: true, sessionSource: 'background' })
         .expect(200);
 
       await request(app)
         .post(`/affiliate/${appName}/${userId}/${hint}/agents`)
         .set('Authorization', `Bearer ${createUserToken(userId)}`)
-        .send({ allowCachedSession: true })
+        .send({ allowCachedSession: true, sessionSource: 'background' })
         .expect(200);
 
       expect(plugin.searchAvailability.mock.calls[0][0].payload.allowCachedSession).toBeUndefined();
+      expect(plugin.createBooking.mock.calls[0][0].payload.allowCachedSession).toBeUndefined();
+      expect(plugin.cancelBooking.mock.calls[0][0].payload.allowCachedSession).toBeUndefined();
+      expect(plugin.confirmBooking.mock.calls[0][0].payload.allowCachedSession).toBeUndefined();
+      expect(plugin.queryAllotment.mock.calls[0][0].payload.allowCachedSession).toBeUndefined();
+      expect(plugin.validateToken.mock.calls[0][0].payload.allowCachedSession).toBeUndefined();
       expect(plugin.getAffiliateAgents.mock.calls[0][0].payload.allowCachedSession).toBeUndefined();
+    });
+
+    it('enables allowCachedSession on getAffiliateAgents only for admin + background header', async () => {
+      plugin.getAffiliateAgents = jest.fn(async () => ({ agents: [] }));
+
+      await request(app)
+        .post(`/affiliate/${appName}/${userId}/${hint}/agents`)
+        .set('Authorization', `Bearer ${process.env.adminKey}`)
+        .set('X-TI2-Session-Source', 'background')
+        .send({})
+        .expect(200);
+
+      expect(plugin.getAffiliateAgents.mock.calls[0][0].allowCachedSession).toBe(true);
+      expect(plugin.getAffiliateAgents.mock.calls[0][0].payload.allowCachedSession).toBeUndefined();
+    });
+
+    it('omits inline credentials from request events and refuses backgroundJob queuing when credentials are sent', async () => {
+      const seenEvents = [];
+      const capture = payload => seenEvents.push(JSON.stringify(payload));
+      plugin.events.on('request.start', capture);
+      plugin.events.on('request.end', capture);
+      plugin.searchItineraries = jest.fn(async () => ({ bookings: [] }));
+      plugin.searchAvailability = jest.fn(async () => ({ availability: [] }));
+      const secretCookie = 'secret-inline-cookie-marker';
+      try {
+        const searchRes = await request(app)
+          .post(`/bookings/${appName}/${userId}/${hint}/search`)
+          .set('Authorization', `Bearer ${createUserToken(userId)}`)
+          .send({
+            bookingId: 'BK-1',
+            backgroundJob: true,
+            credentials: { cookies: [{ name: 'TPT', value: secretCookie }] },
+          })
+          .expect(200);
+        expect(searchRes.body.jobId).toBeUndefined();
+        expect(searchRes.body.bookings).toEqual([]);
+
+        const availRes = await request(app)
+          .post(`/bookings/${appName}/${userId}/${hint}/availability`)
+          .set('Authorization', `Bearer ${createUserToken(userId)}`)
+          .send({
+            optionId: 'OPT-1',
+            backgroundJob: true,
+            credentials: { cookies: [{ name: 'TPT', value: secretCookie }] },
+          })
+          .expect(200);
+        expect(availRes.body.jobId).toBeUndefined();
+        expect(seenEvents.join('\n')).not.toContain(secretCookie);
+      } finally {
+        plugin.events.off('request.start', capture);
+        plugin.events.off('request.end', capture);
+      }
+    });
+
+    it('preserves safe AgentCode rejection on availability without leaking cookies or raw provider text', async () => {
+      plugin.searchAvailability = jest.fn(async () => {
+        const err = new Error('Request failed with status code 500');
+        err.isAxiosError = true;
+        err.config = { headers: { Cookie: 'TPT=secret-avail-cookie' } };
+        err.response = {
+          status: 500,
+          data: { Detail: 'Field AgentCode: AgentCode (SMA004) is not a value found raw-secret-marker' },
+        };
+        throw err;
+      });
+
+      const res = await request(app)
+        .post(`/bookings/${appName}/${userId}/${hint}/availability`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({
+          supplierOptionSearch: { supplierCode: 'SUP1' },
+          credentials: { cookies: [{ name: 'TPT', value: 'secret-avail-cookie' }] },
+        });
+
+      expect(res.status).toBe(500);
+      expect(res.body.code).toBe('nxAgentRejected');
+      expect(res.body.message).toBe('AgentCode (SMA004) is not a value found in the FullAgent code table');
+      expect(JSON.stringify(res.body)).not.toContain('secret-avail-cookie');
+      expect(JSON.stringify(res.body)).not.toContain('raw-secret-marker');
+    });
+
+    it('redacts non-Axios plugin errors that carry safeMessage without leaking raw provider text', async () => {
+      plugin.listBookingReferenceData = jest.fn(async () => {
+        const err = new Error('raw provider detail secret-leak-marker');
+        err.status = 502;
+        err.code = 'nxUpstreamError';
+        err.safeMessage = 'TourPlan NX could not read currencies';
+        throw err;
+      });
+
+      const res = await request(app)
+        .post(`/booking-tools/${appName}/${userId}/${hint}/list_booking_reference_data`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({
+          request: { categories: ['currencies'] },
+          credentials: { cookies: [{ name: 'TPT', value: 'private-cookie' }] },
+        });
+
+      expect(res.status).toBe(502);
+      expect(res.body.code).toBe('nxUpstreamError');
+      expect(res.body.message).toBe('TourPlan NX could not read currencies');
+      expect(JSON.stringify(res.body)).not.toContain('secret-leak-marker');
+    });
+
+    it('rejects undeclared or internal methods on jobRun so company JWT callers cannot bypass session gating', async () => {
+      const searchRes = await request(app)
+        .post(`/${appName}/${userId}/${hint}/jobRun`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({
+          payload: {
+            method: 'searchItineraries',
+            payload: { bookingId: 'BK-1', allowCachedSession: true },
+          },
+        });
+      expect(searchRes.status).toBe(403);
+
+      const internalRes = await request(app)
+        .post(`/${appName}/${userId}/${hint}/jobRun`)
+        .set('Authorization', `Bearer ${createUserToken(userId)}`)
+        .send({
+          payload: {
+            method: '_makeRequest',
+            payload: { allowCachedSession: true },
+          },
+        });
+      expect(internalRes.status).toBe(403);
     });
   });
 });

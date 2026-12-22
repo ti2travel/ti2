@@ -46,6 +46,7 @@ const { Integration } = require('./models');
 const cache = require('./cache');
 const getErrorMessage = require('./lib/get-error-message.js');
 const summarizeRequestBody = require('./lib/request-body-summary');
+const { SAFE_ERROR_CODES, stripUntrustedSessionFlagsDeep } = require('./lib/credential-request');
 
 // src : https://github.com/ramda/ramda/issues/3137#issuecomment-1016012904
 const rebuild = fn => obj =>
@@ -226,6 +227,12 @@ module.exports = async ({
       };
     };
     app.use(async (req, res, next) => {
+      if (req.body && typeof req.body === 'object') {
+        req.body = stripUntrustedSessionFlagsDeep(req.body);
+      }
+      if (req.query && typeof req.query === 'object') {
+        req.query = stripUntrustedSessionFlagsDeep(req.query);
+      }
       const startHrTime = process.hrtime();
       const body = composeBodyFromReq(req);
       req.requestBody = R.clone(body);
@@ -332,7 +339,8 @@ module.exports = async ({
          || summarizeRequestBody.isBookingTool(req)
          || summarizeRequestBody.isAllotmentPost(req)
          || summarizeRequestBody.isAgentPost(req)
-         || summarizeRequestBody.isSessionValidationPost(req);
+         || summarizeRequestBody.isSessionValidationPost(req)
+         || summarizeRequestBody.hasCredentials(req);
        // check if the operation is supposed to be ran in the background
         const backgroundJob = !synchronousOnly && R.pathOr(
           false, ['backgroundJob'], req.body,
@@ -381,8 +389,13 @@ module.exports = async ({
           ...(currentPlugin ? R.keys(filteredPluginCacheSettings) : []),
         ];
         const body = req.requestBody;
+        const isTourplanNxUserScopedCacheable = body.params
+          && body.params.appKey === 'tourplannx'
+          && (body.operationId === 'getCreateBookingFields' || body.operationId === 'getAffiliateAgents');
         if (!summarizeRequestBody.isAgentPost(req)
             && !summarizeRequestBody.isSessionValidationPost(req)
+            && !summarizeRequestBody.hasCredentials(req)
+            && !isTourplanNxUserScopedCacheable
             && cachingOperations.indexOf(body.operationId) > -1) {
           const cacheBody = R.omit(['requestId', 'date'], body);
           const cacheKey = hash(cacheBody);
@@ -439,14 +452,16 @@ module.exports = async ({
       if (res.headersSent) {
         return next(err);
       }
-      const { SAFE_ERROR_CODES } = require('./lib/credential-request');
       const safeCode = err && typeof err === 'object' && SAFE_ERROR_CODES.has(err.code)
         ? err.code : null;
       return res.status((() => {
         if (!isNumber(err.status)) return 500;
         return Number(err.status);
       })()).send({
-        message: typeof err === 'string' ? err : (R.path(['response', 'data', 'errorMessage'], err) || err.message || 'Internal Error'),
+        message: typeof err === 'string'
+          ? err
+          : (safeCode ? (err.message || 'Internal Error')
+            : (R.path(['response', 'data', 'errorMessage'], err) || err.message || 'Internal Error')),
         ...(safeCode && { code: safeCode }),
         ...(safeCode && req.requestId && { requestId: req.requestId }),
       });

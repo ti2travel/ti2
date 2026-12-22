@@ -5,6 +5,7 @@ const { queue, saveResult } = require('./queue');
 const bookingsControllerFactory = require('../controllers/bookings');
 const mainAxios = require('axios'); // Generic axios instance for direct calls
 const { configureAxiosSSL } = require('../lib/sslConfig');
+const { stripUntrustedSessionFlagsDeep } = require('../lib/credential-request');
 const { startAfterProductSync } = require('../services/tourplanSyncMetadata');
 
 // Configure SSL for the main axios instance
@@ -207,13 +208,18 @@ const worker = ({ plugins: pluginsParam }) => { // pluginsParam are instantiated
             if (!thePlugin) {
               throw new Error(`Plugin ${pluginName} not found for job ${jobId}.`);
             }
-            if (!jobDataMethod || typeof thePlugin[jobDataMethod] !== 'function') {
-              throw new Error(`Method ${jobDataMethod} not found or not a function on plugin ${pluginName} for job ${jobId}.`);
+            const declaredJobs = Array.isArray(thePlugin.jobs) ? thePlugin.jobs : [];
+            const isAllowedJobMethod = typeof jobDataMethod === 'string'
+              && jobDataMethod.length > 0
+              && !jobDataMethod.startsWith('_')
+              && declaredJobs.some(declared => declared && declared.method === jobDataMethod);
+            if (!isAllowedJobMethod || typeof thePlugin[jobDataMethod] !== 'function') {
+              throw new Error(`Method ${jobDataMethod} is not an allowed plugin job on ${pluginName} for job ${jobId}.`);
             }
 
-            // Execute the plugin method
+            // Execute the plugin method with untrusted session flags removed
             const pluginMethodResult = await thePlugin[jobDataMethod]({
-              ...(jobDataPayload || {}), // Spread job.data.payload (e.g., contains inner 'payload' and 'userId')
+              ...(stripUntrustedSessionFlagsDeep(jobDataPayload) || {}), // Spread sanitized job.data.payload
               token: data.token,         // Pass job.data.token
               plugins: currentJobPlugins,
               typeDefsAndQueries: bookingsControllerFactory.typeDefsAndQueries, // As per existing pattern

@@ -10,7 +10,12 @@ const yaml = require('js-yaml');
 const bb = require('bluebird');
 const R = require('ramda');
 const integrationLifecycle = require('../services/integrationLifecycle');
-const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
+const {
+  createCredentialClient,
+  redactCredentialError,
+  stripUntrustedSessionFlags,
+  stripUntrustedSessionFlagsDeep,
+} = require('../lib/credential-request');
 const { isSessionValidationPost } = require('../lib/request-body-summary');
 const { requestOrganicCatalogRefresh } = require('../lib/organicCatalogRefresh');
 const { isBookingStatusMap, readBookingStatusMap, signBookingStatusMap } = require('../lib/booking-status');
@@ -398,7 +403,7 @@ const validateAppToken = plugins => async (req, res, next) => {
     const valid = await app.validateToken({
       axios: isSessionValidationPost(req) ? createCredentialClient(app, req.requestId) : axios,
       token,
-      payload: req.body,
+      payload: stripUntrustedSessionFlags(req.body),
       userId: appKey === 'tourplannx' ? userAppKeys.userId : userId,
       hint: appKey === 'tourplannx' ? userAppKeys.hint : hint,
       requestId: req.requestId,
@@ -426,7 +431,7 @@ const validateAppToken = plugins => async (req, res, next) => {
     return res.json({ valid });
   } catch (err) {
     return next(isSessionValidationPost(req)
-      ? redactCredentialError(err, 'Session validation request failed') : err);
+      ? redactCredentialError(err, 'Session validation request failed', { provider: appKey }) : err);
   }
 };
 
@@ -531,10 +536,18 @@ const getAppScheduledJobs = async ({
   return { jobs };
 };
 
-const runAppJob = async (req, res, next) => {
+const isDeclaredPluginJobMethod = (plugin, method) => (
+  typeof method === 'string'
+  && method.length > 0
+  && !method.startsWith('_')
+  && Array.isArray(plugin && plugin.jobs)
+  && plugin.jobs.some(job => job && job.method === method)
+);
+
+const runAppJob = plugins => async (req, res, next) => {
   const {
     body: {
-      payload,
+      payload: rawPayload,
       jobParams,
     },
     params: {
@@ -544,6 +557,15 @@ const runAppJob = async (req, res, next) => {
     },
   } = req;
   try {
+    const payload = stripUntrustedSessionFlagsDeep(rawPayload);
+    const method = payload && payload.method;
+    const plugin = Array.isArray(plugins)
+      ? plugins.find(item => item && item.name === pluginName)
+      : null;
+    if (typeof method !== 'string' || !method || method.startsWith('_')
+      || (plugin && !isDeclaredPluginJobMethod(plugin, method))) {
+      return res.status(403).json({ message: 'Job method is not allowed' });
+    }
     const bullJobId = await addJob({
       ...payload,
       pluginName,
@@ -948,7 +970,7 @@ module.exports = plugins => ({
   jwtEncode,
   listAppTokens,
   migrateApp,
-  runAppJob,
+  runAppJob: runAppJob(plugins),
   tokenTemplate,
   validateAppToken: validateAppToken(plugins),
   getAffiliates: getAffiliates(plugins),

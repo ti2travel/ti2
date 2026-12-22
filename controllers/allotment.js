@@ -27,18 +27,20 @@ const queryAllotment = plugins => async (req, res, next) => {
     const token = await userAppKeys.token;
     assert(app.queryAllotment, 'could not find the allotment method');
     const results = await app.queryAllotment({
-      axios: req.method === 'POST'
+      axios: req.method === 'POST' || appKey === 'tourplannx'
         ? createCredentialClient(app, req.requestId) : axios,
       token,
-      payload: req.method === 'POST' ? stripUntrustedSessionFlags(req.body) : query,
+      payload: req.method === 'POST'
+        ? stripUntrustedSessionFlags(req.body)
+        : stripUntrustedSessionFlags(query),
       userId,
       hint,
       requestId: req.requestId,
     });
     return res.json(results);
   } catch (err) {
-    return next(req.method === 'POST'
-      ? redactCredentialError(err, 'Allotment request failed') : err);
+    return next(req.method === 'POST' || appKey === 'tourplannx'
+      ? redactCredentialError(err, 'Allotment request failed', { provider: appKey }) : err);
   }
 };
 

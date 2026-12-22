@@ -229,3 +229,26 @@ test('preview dispatches only to the read-only plugin method', async () => {
   expect(res.json).toHaveBeenCalledWith({ status: 'preview', balances: [] });
   expect(plugin.createCreditorInvoice).not.toHaveBeenCalled();
 });
+
+test('redacts HTTP 500 upstream errorMessage on invoice failures', async () => {
+  UserAppKey.findOne.mockResolvedValueOnce(integration);
+  const failure = new Error('Request failed with status code 500');
+  failure.isAxiosError = true;
+  failure.response = {
+    status: 500,
+    data: { errorMessage: 'Upstream stack secret-provider-marker' },
+  };
+  failure.config = { data: 'secret-cookie' };
+  const plugin = {
+    name: 'tourplannx',
+    previewCreditorInvoice: jest.fn(async () => { throw failure; }),
+  };
+  const next = jest.fn();
+  await controller([plugin]).previewCreditorInvoice(request({ invoice: {} }), response(), next);
+  const [error] = next.mock.calls[0];
+  expect(error.status).toBe(500);
+  expect(error.code).toBe('nxUpstreamError');
+  expect(error.message).toBe('Tourplan NX invoice request failed');
+  expect(JSON.stringify(error)).not.toContain('secret-provider-marker');
+  expect(JSON.stringify(error)).not.toContain('secret-cookie');
+});
