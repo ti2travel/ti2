@@ -55,6 +55,8 @@ const isNumber = value => !Number.isNaN(Number(value));
 const isCorruptedTokenError = err => R.pathOr(false, ['code'], err) === 'CORRUPTED_TOKEN';
 
 const axiosSafeRequest = R.pick(['headers', 'method', 'url', 'data']);
+// Request events go to log plugins, so they never carry the credentials in a body.
+const safeRequestEvent = R.dissocPath(['body', 'credentials']);
 const axiosSafeResponse = response => {
   const retVal = R.pick(['data', 'status', 'statusText', 'headers', 'request', 'config'], response);
   retVal.request = axiosSafeRequest(retVal.request);
@@ -229,7 +231,7 @@ module.exports = async ({
       const startHrTime = process.hrtime();
       const body = composeBodyFromReq(req);
       req.requestBody = R.clone(body);
-      ti2Events.emit('request.start', body);
+      ti2Events.emit('request.start', safeRequestEvent(body));
       req.requestId = body.requestId;
       res.on('finish', async () => {
         const elapsedHrTime = process.hrtime(startHrTime);
@@ -238,7 +240,7 @@ module.exports = async ({
           10,
         );
         ti2Events.emit('request.end', {
-          ...req.requestBody,
+          ...safeRequestEvent(req.requestBody),
           cacheKey: req.cacheKey,
           responseTimeInMs,
           responseStatusCode: res.statusCode,
@@ -444,6 +446,8 @@ module.exports = async ({
         return Number(err.status);
       })()).send({
         message: typeof err === 'string' ? err : (R.path(['response', 'data', 'errorMessage'], err) || err.message || 'Internal Error'),
+        // Extra fields that the plugin chose to show, for example an error code.
+        ...R.propOr({}, 'publicDetails', err),
       });
     });
   });

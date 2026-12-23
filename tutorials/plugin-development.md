@@ -132,6 +132,12 @@ module.exports = Plugin;
 
 The token parameter should store all the settings for the current configured end user; on these example we are defaulting this settings to the ones configured to the pluging when it was instanced; so if the user settings do not include an apiUrl it will fall back to the environment variable on the running server.
 
+### Background tasks and error details
+
+- `backgroundTask`: `searchItineraries` and `getAffiliateAgents` receive `backgroundTask: true` when a server caller with the admin key sends `X-TI2-Session-Source: background`. The plugin decides what a background task can do. Do not read this fact from `payload`, because the caller controls it.
+- `publicDetails`: a plugin can set an object on `error.publicDetails`. Ti2 adds its fields to the error response next to `message`.
+- `jobs`: `jobRun` runs only the methods that the plugin declares in `jobs`.
+
 ## <a id="testing-suite"></a> Testing Suite
 
 The plugin should contain a test file, for the following example assumes we will be using jest as the testing platform.

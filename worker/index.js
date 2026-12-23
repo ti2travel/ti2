@@ -207,8 +207,13 @@ const worker = ({ plugins: pluginsParam }) => { // pluginsParam are instantiated
             if (!thePlugin) {
               throw new Error(`Plugin ${pluginName} not found for job ${jobId}.`);
             }
-            if (!jobDataMethod || typeof thePlugin[jobDataMethod] !== 'function') {
-              throw new Error(`Method ${jobDataMethod} not found or not a function on plugin ${pluginName} for job ${jobId}.`);
+            const declaredJobs = Array.isArray(thePlugin.jobs) ? thePlugin.jobs : [];
+            const isAllowedJobMethod = typeof jobDataMethod === 'string'
+              && jobDataMethod.length > 0
+              && !jobDataMethod.startsWith('_')
+              && declaredJobs.some(declared => declared && declared.method === jobDataMethod);
+            if (!isAllowedJobMethod || typeof thePlugin[jobDataMethod] !== 'function') {
+              throw new Error(`Method ${jobDataMethod} is not an allowed plugin job on ${pluginName} for job ${jobId}.`);
             }
 
             // Execute the plugin method

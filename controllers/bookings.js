@@ -14,6 +14,7 @@ const {
 } = require('../cache');
 const assertCanonicalProductSearchResult = require('../lib/assertProductCatalog');
 const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
+const { isBackgroundTask } = require('../lib/background-task');
 const { UserAppKey } = require('../models/index');
 const {
   defaultProductSearchTtrSeconds,
@@ -300,6 +301,7 @@ const bookingsSearch = plugins => async (req, res, next) => {
       userId,
       hint: credentialHint,
       requestId: req.requestId,
+      backgroundTask: isBackgroundTask(req),
     }));
     return res.json(results);
   } catch (err) {
@@ -1329,6 +1331,7 @@ const getAffiliateAgents = plugins => async (req, res, next) => {
       userId,
       hint,
       requestId: req.requestId,
+      backgroundTask: isBackgroundTask(req),
     });
     return res.json(results);
   } catch (err) {

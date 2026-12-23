@@ -52,6 +52,9 @@ describe('worker: Plugin job handling', () => {
       worker: false,
     });
     instantiatedPlugins = utils.plugins; // These are already instantiated mock plugins
+    instantiatedPlugins.forEach(plugin => {
+      plugin.jobs = [...(plugin.jobs || []), { method: 'searchProducts' }];
+    });
 
     // Capture the job handler from queue.process
     queue.process.mockImplementation((concurrency, handler) => {
@@ -203,5 +206,27 @@ describe('worker: Plugin job handling', () => {
     expect(targetPlugin[mockPluginMethod]).toHaveBeenCalledTimes(1);
     expect(mockBookingsPostProcessAction).not.toHaveBeenCalled();
     expect(saveResult).not.toHaveBeenCalled(); // saveResult should not be called on failure
+  });
+
+  it('should reject undeclared and private plugin methods', async () => {
+    const mockPluginName = 'mockPluginForWorker';
+    const undeclaredJob = {
+      data: {
+        type: 'plugin',
+        pluginName: mockPluginName,
+        method: 'searchItineraries',
+        payload: {},
+        token: {},
+        inTesting: true,
+      },
+      id: 'plugin-job-undeclared-004',
+      log: jest.fn(),
+      progress: jest.fn(),
+    };
+
+    await expect(actualJobHandler(undeclaredJob)).rejects.toThrow(
+      'Method searchItineraries is not an allowed plugin job on mockPluginForWorker',
+    );
+    expect(saveResult).not.toHaveBeenCalled();
   });
 });
