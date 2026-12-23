@@ -1,5 +1,4 @@
 const { UserAppKey } = require('../models');
-const { isSafePluginError, redactCredentialError } = require('../lib/credential-request');
 
 const tourplanRequestTimeout = () => {
   const configured = Number(process.env.TOURPLAN_REQUEST_TIMEOUT_MS);
@@ -21,15 +20,13 @@ const pluginPayload = body => {
 };
 
 // Axios errors keep the posted body on `config`. Replace them before they reach the logger.
-// Upstream text is shown only for client errors; server errors can carry provider internals.
 const clientError = error => {
-  if (isSafePluginError(error)) return redactCredentialError(error);
   if (!error || typeof error !== 'object' || !error.isAxiosError) return error;
   const status = Number(error.response && error.response.status);
   const upstreamMessage = error.response && error.response.data
     && error.response.data.errorMessage;
   const safe = new Error(
-    typeof upstreamMessage === 'string' && upstreamMessage && status >= 400 && status < 500
+    typeof upstreamMessage === 'string' && upstreamMessage
       ? upstreamMessage
       : 'Tourplan NX invoice request failed',
   );

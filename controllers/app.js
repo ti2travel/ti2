@@ -11,7 +11,7 @@ const bb = require('bluebird');
 const R = require('ramda');
 const integrationLifecycle = require('../services/integrationLifecycle');
 const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
-const { isSessionValidationPost, containsCredentials } = require('../lib/request-body-summary');
+const { isSessionValidationPost } = require('../lib/request-body-summary');
 const { requestOrganicCatalogRefresh } = require('../lib/organicCatalogRefresh');
 const { isBookingStatusMap, readBookingStatusMap, signBookingStatusMap } = require('../lib/booking-status');
 
@@ -552,9 +552,6 @@ const runAppJob = plugins => async (req, res, next) => {
     },
   } = req;
   try {
-    if (containsCredentials(payload)) {
-      return res.status(400).json({ message: 'Job payloads must not contain credentials' });
-    }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       return res.status(400).json({ message: 'Invalid job payload' });
     }
@@ -579,7 +576,6 @@ const runAppJob = plugins => async (req, res, next) => {
       : undefined;
     const bullJobId = await addJob({
       type: 'plugin',
-      source: 'jobRun',
       method,
       ...(innerPayload ? { payload: innerPayload } : {}),
       pluginName,

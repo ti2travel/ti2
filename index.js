@@ -46,7 +46,6 @@ const { Integration } = require('./models');
 const cache = require('./cache');
 const getErrorMessage = require('./lib/get-error-message.js');
 const summarizeRequestBody = require('./lib/request-body-summary');
-const { isSafePluginError } = require('./lib/credential-request');
 
 // src : https://github.com/ramda/ramda/issues/3137#issuecomment-1016012904
 const rebuild = fn => obj =>
@@ -56,6 +55,8 @@ const isNumber = value => !Number.isNaN(Number(value));
 const isCorruptedTokenError = err => R.pathOr(false, ['code'], err) === 'CORRUPTED_TOKEN';
 
 const axiosSafeRequest = R.pick(['headers', 'method', 'url', 'data']);
+// Request events go to log plugins, so they never carry the credentials in a body.
+const safeRequestEvent = R.dissocPath(['body', 'credentials']);
 const axiosSafeResponse = response => {
   const retVal = R.pick(['data', 'status', 'statusText', 'headers', 'request', 'config'], response);
   retVal.request = axiosSafeRequest(retVal.request);
@@ -230,7 +231,7 @@ module.exports = async ({
       const startHrTime = process.hrtime();
       const body = composeBodyFromReq(req);
       req.requestBody = R.clone(body);
-      ti2Events.emit('request.start', body);
+      ti2Events.emit('request.start', safeRequestEvent(body));
       req.requestId = body.requestId;
       res.on('finish', async () => {
         const elapsedHrTime = process.hrtime(startHrTime);
@@ -239,7 +240,7 @@ module.exports = async ({
           10,
         );
         ti2Events.emit('request.end', {
-          ...req.requestBody,
+          ...safeRequestEvent(req.requestBody),
           cacheKey: req.cacheKey,
           responseTimeInMs,
           responseStatusCode: res.statusCode,
@@ -333,8 +334,7 @@ module.exports = async ({
          || summarizeRequestBody.isBookingTool(req)
          || summarizeRequestBody.isAllotmentPost(req)
          || summarizeRequestBody.isAgentPost(req)
-         || summarizeRequestBody.isSessionValidationPost(req)
-         || summarizeRequestBody.hasCredentials(req);
+         || summarizeRequestBody.isSessionValidationPost(req);
        // check if the operation is supposed to be ran in the background
         const backgroundJob = !synchronousOnly && R.pathOr(
           false, ['backgroundJob'], req.body,
@@ -378,20 +378,13 @@ module.exports = async ({
           value => R.pathOr(false, ['cacheInMiddleware'], value),
           pluginCacheSettings,
         );
-        // A plugin can opt out of a default cached operation with cacheInMiddleware: false,
-        // for example when the result depends on the caller's own session.
-        const pluginCacheOptOuts = R.keys(R.pickBy(
-          value => R.path(['cacheInMiddleware'], value) === false,
-          pluginCacheSettings,
-        ));
-        const cachingOperations = R.without(pluginCacheOptOuts, [
+        const cachingOperations = [
           ...cacheSettings['*'],
           ...(currentPlugin ? R.keys(filteredPluginCacheSettings) : []),
-        ]);
+        ];
         const body = req.requestBody;
         if (!summarizeRequestBody.isAgentPost(req)
             && !summarizeRequestBody.isSessionValidationPost(req)
-            && !summarizeRequestBody.hasCredentials(req)
             && cachingOperations.indexOf(body.operationId) > -1) {
           const cacheBody = R.omit(['requestId', 'date'], body);
           const cacheKey = hash(cacheBody);
@@ -448,20 +441,13 @@ module.exports = async ({
       if (res.headersSent) {
         return next(err);
       }
-      // A plugin error with safeMessage returns only that message, its code and the requestId.
-      const safeError = isSafePluginError(err);
-      const safeCode = safeError && typeof err.code === 'string' && err.code ? err.code : null;
       return res.status((() => {
         if (!isNumber(err.status)) return 500;
         return Number(err.status);
       })()).send({
-        message: (() => {
-          if (typeof err === 'string') return err;
-          if (safeError) return err.safeMessage;
-          return R.path(['response', 'data', 'errorMessage'], err) || err.message || 'Internal Error';
-        })(),
-        ...(safeCode && { code: safeCode }),
-        ...(safeError && req.requestId && { requestId: req.requestId }),
+        message: typeof err === 'string' ? err : (R.path(['response', 'data', 'errorMessage'], err) || err.message || 'Internal Error'),
+        // Extra fields that the plugin chose to show, for example an error code.
+        ...R.propOr({}, 'publicDetails', err),
       });
     });
   });

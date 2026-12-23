@@ -13,12 +13,8 @@ const {
   extendTtl: extendCacheTtl,
 } = require('../cache');
 const assertCanonicalProductSearchResult = require('../lib/assertProductCatalog');
-const {
-  callerContext,
-  createPluginCredentialClient,
-  redactCredentialError,
-  usesCredentialClient,
-} = require('../lib/credential-request');
+const { createCredentialClient, redactCredentialError } = require('../lib/credential-request');
+const { isBackgroundTask } = require('../lib/background-task');
 const { UserAppKey } = require('../models/index');
 const {
   defaultProductSearchTtrSeconds,
@@ -74,7 +70,6 @@ const legacyProductSearchCacheEvents = {
   empty_cache_saved: 'bookingsProductSearch:cache:emptyRefresh',
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const findApp = (plugins, appKey) => plugins.find(({ name }) => name === appKey);
 
 const normalizeOmitServiceCodes = (...values) => [...new Set(
   values
@@ -289,7 +284,6 @@ const bookingsSearch = plugins => async (req, res, next) => {
     params: { appKey, userId, hint },
     body,
   } = req;
-  const useCredentialClient = usesCredentialClient(findApp(plugins, appKey), body);
   try {
     const {
       app, token, hint: credentialHint,
@@ -300,19 +294,18 @@ const bookingsSearch = plugins => async (req, res, next) => {
     const results = await withSupplierCacheWriter({
       app, appKey, userId, hint: credentialHint,
     }, () => search({
-      axios: useCredentialClient ? createPluginCredentialClient(app, req.requestId, axios) : axios,
+      axios,
       token,
       payload: body,
       typeDefsAndQueries,
       userId,
       hint: credentialHint,
       requestId: req.requestId,
-      caller: callerContext(req),
+      backgroundTask: isBackgroundTask(req),
     }));
     return res.json(results);
   } catch (err) {
-    return next(useCredentialClient
-      ? redactCredentialError(err, 'Booking search request failed') : err);
+    return next(err);
   }
 };
 
@@ -461,7 +454,6 @@ const $bookingsProductSearch = plugins => async ({
   payload: originalRequestBody, // Renamed for clarity, this is req.body
   requestId,
   headers,
-  caller,
 }) => {
   const {
     app, token, configuration, hint,
@@ -670,22 +662,17 @@ const $bookingsProductSearch = plugins => async ({
   // A scoped search can write supplier caches, so it registers a deletion writer.
   // It does not take the catalog lock, and concurrent scoped searches keep running.
   const fetchFromPluginAndCache = async (reason = 'cache_miss') => {
-    const pluginAxios = usesCredentialClient(app, payloadForPlugin)
-      && app.axios && typeof app.axios.create === 'function'
-      ? createPluginCredentialClient(app, requestId, axios)
-      : axios;
     if (isScopedSearch) {
       return withSupplierCacheWriter({ app, appKey, userId, hint }, async () => {
         const pluginStartedAt = Date.now();
         const pluginResults = await func({
-          axios: pluginAxios,
+          axios,
           token,
           payload: payloadForPlugin,
           typeDefsAndQueries,
           requestId,
           userId,
           hint,
-          caller,
         });
         assertCanonicalProductSearchResult(pluginResults, appKey);
         emitDecision('scoped_result_not_cached', {
@@ -803,16 +790,13 @@ const $bookingsProductSearch = plugins => async ({
         ownerToken: lockOwnerToken,
         ttl: lockTtlSeconds,
       }, () => func({
-        axios: pluginAxios,
+        axios,
         token,
         payload: payloadForPlugin,
         typeDefsAndQueries,
         requestId,
         userId,
         hint,
-        caller,
-        // This call holds the catalog refresh lock and rebuilds the full catalog.
-        fullCatalogRefresh: true,
       }));
       assertCanonicalProductSearchResult(pluginResults, appKey);
       const pluginElapsedMs = Date.now() - pluginStartedAt;
@@ -1169,8 +1153,6 @@ const bookingsProductSearch = plugins => async (req, res, next) => {
     body: payload,
     requestId,
   } = req;
-  const appKey = params && params.appKey;
-  const useCredentialClient = usesCredentialClient(findApp(plugins, appKey), payload);
   try {
     return res.json(await $bookingsProductSearch(plugins)({
       axios,
@@ -1178,11 +1160,9 @@ const bookingsProductSearch = plugins => async (req, res, next) => {
       payload,
       requestId,
       headers: req.headers, // Pass original request headers
-      caller: callerContext(req),
     }));
   } catch (err) {
-    return next(useCredentialClient
-      ? redactCredentialError(err, 'Product search request failed') : err);
+    return next(err);
   }
 };
 
@@ -1216,24 +1196,21 @@ const bookingsAvailabilitySearch = plugins => async (req, res, next) => {
     params: { appKey, userId, hint },
     body: payload,
   } = req;
-  const useCredentialClient = usesCredentialClient(findApp(plugins, appKey), payload);
   try {
     const { app, token } = await getAppAndToken({ plugins, appKey, userId, hint });
     const func = (app.searchAvailability || app.searchAvailabilityForItinerary).bind(app);
     const results = await func({
-      axios: useCredentialClient ? createPluginCredentialClient(app, req.requestId, axios) : axios,
+      axios,
       token,
       payload,
       typeDefsAndQueries,
       userId,
       hint,
       requestId: req.requestId,
-      caller: callerContext(req),
     });
     return res.json(results);
   } catch (err) {
-    return next(useCredentialClient
-      ? redactCredentialError(err, 'Availability request failed') : err);
+    return next(err);
   }
 };
 
@@ -1306,7 +1283,6 @@ const createBooking = plugins => async (req, res, next) => {
     params: { appKey, userId, hint },
     body: payload,
   } = req;
-  const useCredentialClient = usesCredentialClient(findApp(plugins, appKey), payload);
   try {
     const { app, token } = await getAppAndToken({ plugins, appKey, userId, hint });
     const func = (app.createBooking || app.addServiceToItinerary).bind(app);
@@ -1315,15 +1291,13 @@ const createBooking = plugins => async (req, res, next) => {
       results = { mock: true, success: true, bookingId: '1234567890' };
     } else {
       results = await func({
-        axios: useCredentialClient
-          ? createPluginCredentialClient(app, req.requestId, axios) : axios,
+        axios,
         token,
         payload,
         typeDefsAndQueries,
         userId,
         hint,
         requestId: req.requestId,
-        caller: callerContext(req),
       });
     }
     console.debug(`emitting bookingsCreateBooking event for ${appKey}, user ${userId}, hint ${hint}, results: ${JSON.stringify(results)}`);
@@ -1337,8 +1311,7 @@ const createBooking = plugins => async (req, res, next) => {
     });
     return res.json(results);
   } catch (err) {
-    return next(useCredentialClient
-      ? redactCredentialError(err, 'Booking request failed') : err);
+    return next(err);
   }
 };
 
@@ -1348,23 +1321,21 @@ const getAffiliateAgents = plugins => async (req, res, next) => {
     params: { appKey, userId, hint },
     body: payload,
   } = req;
-  const useCredentialClient = req.method === 'POST'
-    || usesCredentialClient(findApp(plugins, appKey), payload);
   try {
     const { app, token } = await getAppAndToken({ plugins, appKey, userId, hint });
     assert(app.getAffiliateAgents, `getAffiliateAgents is not available for ${appKey}`);
     const results = await app.getAffiliateAgents({
-      axios: useCredentialClient ? createPluginCredentialClient(app, req.requestId, axios) : axios,
+      axios: req.method === 'POST' ? createCredentialClient(app, req.requestId) : axios,
       token,
       payload,
       userId,
       hint,
       requestId: req.requestId,
-      caller: callerContext(req),
+      backgroundTask: isBackgroundTask(req),
     });
     return res.json(results);
   } catch (err) {
-    return next(useCredentialClient
+    return next(req.method === 'POST'
       ? redactCredentialError(err, 'Agent request failed') : err);
   }
 };
@@ -1423,13 +1394,12 @@ const getCreateBookingFields = plugins => async (req, res, next) => {
     query,
     body: payload,
   } = req;
-  const useCredentialClient = usesCredentialClient(findApp(plugins, appKey), payload);
   try {
     const { app, token } = await getAppAndToken({ plugins, appKey, userId, hint });
     assert(app.getCreateBookingFields || app.getCreateItineraryFields, `getCreateBookingFields or getCreateItineraryFields is not available for ${appKey}`);
     const func = (app.getCreateItineraryFields || app.getCreateBookingFields).bind(app);
     const results = await func({
-      axios: useCredentialClient ? createPluginCredentialClient(app, req.requestId, axios) : axios,
+      axios,
       token,
       payload,
       query,
@@ -1437,12 +1407,10 @@ const getCreateBookingFields = plugins => async (req, res, next) => {
       userId,
       hint,
       requestId: req.requestId,
-      caller: callerContext(req),
     });
     return res.json(results);
   } catch (err) {
-    return next(useCredentialClient
-      ? redactCredentialError(err, 'Create booking fields request failed') : err);
+    return next(err);
   }
 };
 

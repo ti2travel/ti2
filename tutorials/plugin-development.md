@@ -132,15 +132,11 @@ module.exports = Plugin;
 
 The token parameter should store all the settings for the current configured end user; on these example we are defaulting this settings to the ones configured to the pluging when it was instanced; so if the user settings do not include an apiUrl it will fall back to the environment variable on the running server.
 
-### Plugins that use the end user's session
+### Background tasks and error details
 
-Some booking systems accept only the end user's own session, for example browser-session cookies sent in `payload.credentials`. Ti2 gives these plugins the facts it can verify. The plugin decides what those facts allow.
-
-- `caller`: booking, availability, product search, agent, booking field, allotment and booking tool calls receive `caller: { subject, source }`. `subject` comes from the bearer token (`admin`, `user:<userId>` or `app:<name>`). `source` is `background` only when an `admin` caller sends the `X-TI2-Session-Source: background` header. Otherwise it is `interactive`. Do not read session permissions from `payload`, because the caller controls it.
-- `fullCatalogRefresh`: the product search call that holds the catalog refresh lock and rebuilds the full catalog receives `fullCatalogRefresh: true`. Scoped searches do not.
-- `this.requiresCredentialClient = true`: Ti2 gives the plugin its own Axios client for these calls instead of the per-request client, which records request headers in its request events. Ti2 also hides the raw error of a failed Axios request from the response.
-- `safeMessage`: an error with a string `safeMessage` is safe to show. Ti2 returns only `{ message: safeMessage, code, requestId }` with the error's `status`.
-- `cacheSettings: { <operationId>: { cacheInMiddleware: false } }`: Ti2 does not cache that operation in its response middleware. Use it when the result depends on the caller's own session.
+- `backgroundTask`: `searchItineraries` and `getAffiliateAgents` receive `backgroundTask: true` when a server caller with the admin key sends `X-TI2-Session-Source: background`. The plugin decides what a background task can do. Do not read this fact from `payload`, because the caller controls it.
+- `publicDetails`: a plugin can set an object on `error.publicDetails`. Ti2 adds its fields to the error response next to `message`.
+- `jobs`: `jobRun` runs only the methods that the plugin declares in `jobs`.
 
 ## <a id="testing-suite"></a> Testing Suite
 
