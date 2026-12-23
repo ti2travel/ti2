@@ -46,6 +46,7 @@ const { Integration } = require('./models');
 const cache = require('./cache');
 const getErrorMessage = require('./lib/get-error-message.js');
 const summarizeRequestBody = require('./lib/request-body-summary');
+const { logCaller } = require('./lib/caller-log');
 
 // src : https://github.com/ramda/ramda/issues/3137#issuecomment-1016012904
 const rebuild = fn => obj =>
@@ -245,6 +246,7 @@ module.exports = async ({
           responseTimeInMs,
           responseStatusCode: res.statusCode,
         });
+        logCaller({ req, res, responseTimeInMs });
       });
 
       const axiosPlugin = axios.create({ headers: { requestId: req.requestId } });
