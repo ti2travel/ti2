@@ -30,6 +30,7 @@ A MySQl instance is required and the following environment variables are require
 - frontendKey (an additional optional key to validate the origin of the requests)
 - PORT (an optional port to run the http server, in case a port is not specified as a parameter)
 - SSL_INSECURE_ALLOWED_DOMAINS (optional, pipe-separated list of domains where SSL certificate verification is skipped)
+- LOG_CALLERS (optional, set it to `true` to log who called each endpoint, see [Caller log](#caller-log))
 
 ```
 DB_URL=mysql://root:@mysqlserver/ti2development
@@ -168,3 +169,16 @@ module.exports = (async () => {
   }
 })();
 ```
+
+### <a id="caller-log"></a> Caller log
+
+Set `LOG_CALLERS=true` to write one JSON line to the console for each request. It is off by default, because it adds one line per request.
+
+```json
+{"type":"caller","requestId":"…","method":"POST","operationId":"getAffiliateAgents","app":"ventrata","caller":"admin","background":true,"status":200,"responseTimeInMs":42}
+```
+
+- `caller`: `admin`, `user:<userId>` or `app:<name>`. It is `none` when the request did not pass authentication or the endpoint does not need it.
+- `background`: `true` when a caller with the admin key marks the request as a background task.
+
+The line does not include the URL, query, body or headers. A request with `backgroundJob: true` gives two lines: one when Ti2 queues it and one when the worker runs it.
