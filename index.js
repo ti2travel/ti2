@@ -13,7 +13,6 @@ const R = require('ramda');
 const { v4: uuidv4 } = require('uuid');
 const EventEmitter = require('eventemitter2');
 const axios = require('axios');
-const curlirize = require('axios-curlirize');
 const { addJob } = require('./worker/queue');
 const { configureAxiosSSL } = require('./lib/sslConfig');
 
@@ -47,6 +46,7 @@ const cache = require('./cache');
 const getErrorMessage = require('./lib/get-error-message.js');
 const summarizeRequestBody = require('./lib/request-body-summary');
 const { logCaller } = require('./lib/caller-log');
+const { logOutboundRequests } = require('./lib/request-log');
 
 // src : https://github.com/ramda/ramda/issues/3137#issuecomment-1016012904
 const rebuild = fn => obj =>
@@ -307,7 +307,7 @@ module.exports = async ({
         return Promise.reject(errMsg);
       });
       if (process.env.debug) {
-        curlirize(axiosPlugin);
+        logOutboundRequests(axiosPlugin);
       }
       req.axios = axiosPlugin;
       next();
