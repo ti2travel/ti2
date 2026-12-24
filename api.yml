@@ -1446,11 +1446,15 @@ paths:
               type: object
       responses:
         '200':
-          description: Current creditor invoice balances
+          description: A single preview for invoice, or one result per entry in drafts in request order
           content:
             application/json:
               schema:
-                type: object
+                oneOf:
+                  - type: object
+                  - type: array
+                    items:
+                      type: object
   /invoices/tourplannx/{userId}/{hint}/status:
     post:
       security:
